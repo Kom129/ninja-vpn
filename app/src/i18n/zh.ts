@@ -135,6 +135,13 @@ export const zh: Dict = {
 
   'panel.title': '配置',
   'panel.probeAll': '测试所有服务器的速度',
+  'panel.probeCount': '已检测 {done}/{total}',
+  'panel.probeDone': '已完成 · {ok}/{total} 个服务器有响应',
+  'panel.probeNow': '正在检测 {name}',
+  'panel.probeMore': '另有 {n} 个',
+  'panel.probePreparing': '正在准备检测…',
+  'panel.probeActive': '检测中…',
+  'panel.probeQueued': '排队中',
   'panel.expandAllAria': '展开所有来源',
   'panel.collapseAllAria': '收起所有来源',
   'panel.expandAll': '全部展开',

@@ -15,6 +15,7 @@ import { I18nProvider, LANGS, detectLang, makeI18n, useI18n, type Key, type Lang
 import { NinjaCanvas } from './ninja/NinjaCanvas';
 import { Place } from './components/Place';
 import { ServerPanel } from './components/ServerPanel';
+import { useServerProbes } from './useServerProbes';
 import { AppIcon, AppPicker, AppsBar, describe } from './components/AppsBar';
 
 type Mode = 'device' | 'apps' | 'browser';
@@ -85,6 +86,7 @@ export default function App() {
   const [sourcesError, setSourcesError] = useState<string | null>(null);
   // Результаты проверки скорости по ключу сервера (запоминаются между запусками).
   const [probes, setProbes] = useStored<Record<string, ProbeResult>>('ninja.probes', {});
+  const { run: probeRun, check: checkServers } = useServerProbes((results) => setProbes((prev) => ({ ...prev, ...results })));
   const [browsers, setBrowsers] = useState<BrowserInfo[]>([]);
   const [serverKey, setServerKey] = useStored<string | null>('ninja.server', null);
   const [mode, setMode] = useStored<Mode>('ninja.mode', 'browser');
@@ -350,10 +352,7 @@ export default function App() {
     },
     onRefresh: async (id: string) => replaceSource(await backend.refreshSource(id)),
     onRename: async (id: string, name: string) => replaceSource(await backend.renameSource(id, name)),
-    onProbe: async (id: string) => {
-      const results = await backend.probeSource(id);
-      setProbes((prev) => ({ ...prev, ...Object.fromEntries(results.map((r) => [r.key, r])) }));
-    },
+    onProbe: (id?: string) => checkServers((sources ?? []).filter((source) => !id || source.id === id)),
     onRemove: async (id: string) => {
       await backend.removeSource(id);
       setSources((list) => (list ?? []).filter((s) => s.id !== id));
@@ -669,6 +668,7 @@ export default function App() {
           error={sourcesError}
           selectedKey={server?.key ?? null}
           probes={probes}
+          probeRun={probeRun}
           locked={locked}
           selectLocked={selectLocked}
           onSelect={selectServer}

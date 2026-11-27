@@ -135,6 +135,13 @@ export const pt: Dict = {
 
   'panel.title': 'Perfis',
   'panel.probeAll': 'Testar a velocidade de todos os servidores',
+  'panel.probeCount': 'Verificados {done} de {total}',
+  'panel.probeDone': 'Pronto · {ok} de {total} responderam',
+  'panel.probeNow': 'Verificando {name}',
+  'panel.probeMore': 'e mais {n}',
+  'panel.probePreparing': 'Preparando o teste…',
+  'panel.probeActive': 'Verificando…',
+  'panel.probeQueued': 'Na fila',
   'panel.expandAllAria': 'Expandir todas as fontes',
   'panel.collapseAllAria': 'Recolher todas as fontes',
   'panel.expandAll': 'Expandir tudo',

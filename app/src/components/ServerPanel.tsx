@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ChevronDown, ChevronsDownUp, ChevronsUpDown, EllipsisVertical, Gauge, KeyRound, Link2, Plus, RefreshCw, X, Smartphone } from 'lucide-react';
 import type { ProbeResult, Server, Source } from '../api';
+import type { ProbeRun } from '../useServerProbes';
 import { COUNTRIES, parseServerName, transportOf } from '../names';
 import { useI18n, type I18n } from '../i18n';
 import { Flag } from './Flag';
@@ -14,6 +15,7 @@ interface Props {
   error: string | null;
   selectedKey: string | null;
   probes: Record<string, ProbeResult>;
+  probeRun: ProbeRun | null;
   /** Нельзя удалять источники (подключено или идёт подключение). */
   locked: boolean;
   /** Нельзя выбирать сервер: идёт подключение или отключение. Во время работы — можно: переключимся на лету. */
@@ -25,7 +27,7 @@ interface Props {
   onRefresh(id: string): Promise<void>;
   onRename(id: string, name: string): Promise<void>;
   onRemove(id: string): Promise<void>;
-  onProbe(id: string): Promise<void>;
+  onProbe(id?: string): Promise<void>;
   onClose(): void;
 }
 
@@ -85,15 +87,8 @@ export function ServerPanel(props: Props) {
   const { sources, error, onClose } = props;
   const [adding, setAdding] = useState(false);
   const [collapsed, setCollapsed] = useCollapsed();
-  const [probingAll, setProbingAll] = useState(false);
-  const probeAll = async () => {
-    setProbingAll(true);
-    try {
-      for (const s of sources ?? []) await props.onProbe(s.id).catch(() => {});
-    } finally {
-      setProbingAll(false);
-    }
-  };
+  const probing = !!props.probeRun?.running;
+  const canProbe = sources?.some((s) => s.servers.some((server) => !server.problem));
   const ids = sources?.map((s) => s.id) ?? [];
   const allCollapsed = ids.length > 0 && ids.every((id) => collapsed.has(id));
   const [phoneOpen, setPhoneOpen] = useState(false);
@@ -112,12 +107,12 @@ export function ServerPanel(props: Props) {
         {ids.length > 0 && (
           <button
             className="icon-btn"
-            onClick={probeAll}
-            disabled={probingAll}
+            onClick={() => void props.onProbe()}
+            disabled={probing || !canProbe}
             aria-label={t('panel.probeAll')}
             title={t('panel.probeAll')}
           >
-            <Gauge size={19} strokeWidth={1.6} className={probingAll ? 'pulse' : ''} />
+            <Gauge size={19} strokeWidth={1.6} className={probing ? 'pulse' : ''} />
           </button>
         )}
         {ids.length > 1 && (
@@ -135,6 +130,7 @@ export function ServerPanel(props: Props) {
         </button>
       </div>
 
+      {props.probeRun && <ProbeProgress run={props.probeRun} />}
       <div className="panel-list">
         {error && <p className="panel-note bad">{error}</p>}
         {sources && sources.length === 0 && !adding && (
@@ -164,12 +160,38 @@ export function ServerPanel(props: Props) {
   );
 }
 
+function ProbeProgress({ run }: { run: ProbeRun }) {
+  const { t } = useI18n();
+  const all = Object.values(run.results);
+  const total = run.names.size;
+  const active = [...run.active];
+  const current = active.length ? parseServerName(run.names.get(active[0])!).title : '';
+  const complete = !run.running && all.length === total && !run.errors.length;
+  const label = complete
+    ? t('panel.probeDone', { ok: all.filter((r) => r.ms !== null).length, total })
+    : t('panel.probeCount', { done: all.length, total });
+  return (
+    <div className="probe-progress">
+      <div className="probe-count" role="status">{label}</div>
+      {run.running && <>
+        <progress value={all.length} max={total} aria-label={label} />
+        <div className="probe-current" title={active.map((key) => run.names.get(key)).join(', ')}>
+          <span>{current ? t('panel.probeNow', { name: current }) : t('panel.probePreparing')}</span>
+          {active.length > 1 && <span>{t('panel.probeMore', { n: active.length - 1 })}</span>}
+        </div>
+      </>}
+      {run.errors.map((message, index) => <div className="bad" key={index}>{message}</div>)}
+    </div>
+  );
+}
+
 function SourceSection({
   source,
   collapsed,
   onToggle,
   selectedKey,
   probes,
+  probeRun,
   locked,
   selectLocked,
   onSelect,
@@ -205,6 +227,13 @@ function SourceSection({
   }, [source, probes]);
 
   const selected = source.servers.find((s) => s.key === selectedKey) ?? null;
+  const testingSource = !!probeRun?.running && probeRun.sources.has(source.id);
+  const rowProbe = (key: string) => ({
+    probe: (probeRun?.running && probeRun.results[key]) || probes[key],
+    phase: testingSource && probeRun.names.has(key) && !probeRun.results[key]
+      ? probeRun.active.has(key) ? 'active' as const : 'queued' as const
+      : undefined,
+  });
 
   const run = async (action: () => Promise<void>) => {
     setMenu(false);
@@ -275,11 +304,12 @@ function SourceSection({
         {menu && (
           <div className="menu source-menu" role="menu">
             {source.kind === 'subscription' && (
-              <button role="menuitem" onClick={() => run(() => onRefresh(source.id))}>{t('panel.refresh')}</button>
+              <button role="menuitem" disabled={testingSource || busy} onClick={() => run(() => onRefresh(source.id))}>{t('panel.refresh')}</button>
             )}
-            <button role="menuitem" onClick={() => run(() => onProbe(source.id))}>{t('panel.probe')}</button>
+            <button role="menuitem" disabled={busy || probeRun?.running || !source.servers.some((s) => !s.problem)}
+              onClick={() => { setMenu(false); void onProbe(source.id); }}>{t('panel.probe')}</button>
             <button role="menuitem" onClick={() => { setMenu(false); setName(source.name); setMode('rename'); }}>{t('panel.rename')}</button>
-            <button role="menuitem" className="bad" onClick={() => { setMenu(false); setMode('remove'); }}>{t('panel.remove')}</button>
+            <button role="menuitem" className="bad" disabled={testingSource} onClick={() => { setMenu(false); setMode('remove'); }}>{t('panel.remove')}</button>
           </div>
         )}
       </div>
@@ -288,7 +318,7 @@ function SourceSection({
         <div className="confirm">
           {t('panel.confirmRemove', { name: source.name })}
           <div>
-            <button className="bad" disabled={busy || locked} onClick={() => run(() => onRemove(source.id))}>{t('panel.remove')}</button>
+            <button className="bad" disabled={busy || locked || testingSource} onClick={() => run(() => onRemove(source.id))}>{t('panel.remove')}</button>
             <button onClick={() => setMode('view')}>{t('btn.cancel')}</button>
           </div>
           {locked && <div className="muted">{t('panel.disconnectFirst')}</div>}
@@ -298,7 +328,7 @@ function SourceSection({
 
       <div role="radiogroup" aria-label={t('panel.serversOf', { name: source.name })} id={`servers-${source.id}`}>
         {collapsed && selected && (
-          <ServerRow server={selected} probe={probes[selected.key]} checked locked={selectLocked} onSelect={onSelect} />
+          <ServerRow server={selected} {...rowProbe(selected.key)} checked locked={selectLocked} onSelect={onSelect} />
         )}
         {!collapsed && groups.map(([group, { icon, servers }]) => (
           <div key={group} className="group">
@@ -309,7 +339,7 @@ function SourceSection({
               </h3>
             )}
             {servers.map((s) => (
-              <ServerRow key={s.key} server={s} probe={probes[s.key]} checked={s.key === selectedKey} locked={selectLocked} onSelect={onSelect} />
+              <ServerRow key={s.key} server={s} {...rowProbe(s.key)} checked={s.key === selectedKey} locked={selectLocked} onSelect={onSelect} />
             ))}
           </div>
         ))}
@@ -321,12 +351,14 @@ function SourceSection({
 function ServerRow({
   server: s,
   probe,
+  phase,
   checked,
   locked,
   onSelect,
 }: {
   server: Server;
   probe?: ProbeResult;
+  phase?: 'queued' | 'active';
   checked: boolean;
   locked: boolean;
   onSelect(key: string): void;
@@ -348,7 +380,9 @@ function ServerRow({
           <span className="server-meta">{s.problem ? t('panel.unsuitable') : transportOf(s.summary)}</span>
         </span>
       </label>
-      {probe && <Latency probe={probe} />}
+      {phase
+        ? <span className={`latency probe-${phase}`}>{phase === 'active' ? t('panel.probeActive') : t('panel.probeQueued')}</span>
+        : probe && <Latency probe={probe} />}
       <button className="icon-btn small" aria-label={t('panel.serverDetails', { name: n.title })} aria-expanded={open} onClick={() => setOpen(!open)}>
         <EllipsisVertical size={18} strokeWidth={1.6} />
       </button>

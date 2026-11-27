@@ -135,6 +135,13 @@ export const tr: Dict = {
 
   'panel.title': 'Profiller',
   'panel.probeAll': 'Tüm sunucuların hızını ölç',
+  'panel.probeCount': '{total} sunucudan {done} tanesi ölçüldü',
+  'panel.probeDone': 'Bitti · {total} sunucudan {ok} tanesi yanıt verdi',
+  'panel.probeNow': '{name} ölçülüyor',
+  'panel.probeMore': '+{n} daha',
+  'panel.probePreparing': 'Ölçüm hazırlanıyor…',
+  'panel.probeActive': 'Ölçülüyor…',
+  'panel.probeQueued': 'Sırada',
   'panel.expandAllAria': 'Tüm kaynakları genişlet',
   'panel.collapseAllAria': 'Tüm kaynakları daralt',
   'panel.expandAll': 'Tümünü genişlet',

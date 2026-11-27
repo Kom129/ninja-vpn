@@ -3,7 +3,7 @@
 // тогда работает «демо»: выдуманные серверы и подключение по таймеру. Окно честно
 // подписывает такой режим, а в настоящем приложении он не включается.
 
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -73,6 +73,8 @@ export interface ProbeResult {
   error: string | null;
 }
 
+export type ProbeUpdate = { type: 'started'; key: string } | { type: 'finished'; result: ProbeResult };
+
 export interface BrowserInfo {
   id: string;
   name: string;
@@ -141,7 +143,7 @@ export interface Backend {
   renameSource(id: string, name: string): Promise<Source>;
   removeSource(id: string): Promise<void>;
   /** Проверить скорость всех серверов источника. */
-  probeSource(id: string): Promise<ProbeResult[]>;
+  probeSource(id: string, onProgress: (update: ProbeUpdate) => void): Promise<ProbeResult[]>;
   browsers(): Promise<BrowserInfo[]>;
   status(): Promise<VpnState>;
   /** Включён другой VPN на весь компьютер — имя его сетевой карты (иначе null).
@@ -200,7 +202,7 @@ function tauriBackend(): Backend {
     refreshSource: (id) => invoke('refresh_source', { id }),
     renameSource: (id, name) => invoke('rename_source', { id, name }),
     removeSource: (id) => invoke('remove_source', { id }),
-    probeSource: (id) => invoke('probe_source', { id }),
+    probeSource: (id, onProgress) => invoke('probe_source', { id, onProgress: new Channel<ProbeUpdate>(onProgress) }),
     browsers: () => invoke('browsers'),
     status: () => invoke('status'),
     otherVpn: () => invoke('other_vpn'),
@@ -318,12 +320,13 @@ function demoBackend(): Backend {
     removeSource: async (id) => {
       sources = sources.filter((s) => s.id !== id);
     },
-    probeSource: async (id) => {
-      await new Promise((r) => setTimeout(r, 1500));
-      return find(id).servers.map((s, i) =>
-        i % 4 === 3 ? { key: s.key, ms: null, error: 'нет ответа' } : { key: s.key, ms: 90 + ((i * 137) % 900), error: null },
-      );
-    },
+    probeSource: (id, onProgress) => Promise.all(find(id).servers.filter((s) => !s.problem).map(async (s, i) => {
+      onProgress({ type: 'started', key: s.key });
+      await new Promise((resolve) => setTimeout(resolve, 450 + 260 * i));
+      const result = i % 4 === 3 ? { key: s.key, ms: null, error: 'Timeout' } : { key: s.key, ms: 90 + ((i * 137) % 900), error: null };
+      onProgress({ type: 'finished', result });
+      return result;
+    })),
     browsers: async () => [{ id: 'edge', name: 'Edge' }, { id: 'chrome', name: 'Chrome' }],
     status: async () => ({ state: 'disconnected' }),
     // Демо: ?other-vpn=DurevVPN — показать предупреждение о другом VPN.

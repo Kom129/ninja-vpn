@@ -1,152 +1,180 @@
-//! Проверка скорости серверов: настоящая задержка через каждый сервер.
-//!
-//! Не «пинг» до сервера, а реальный запрос в интернет через него: так видно и то,
-//! что сервер жив, и то, насколько быстро он отвечает. Все серверы проверяются
-//! одновременно одним процессом ядра: у каждого сервера свой локальный вход (порт),
-//! правило маршрута ведёт вход ровно в его сервер. Сеть компьютера не меняется.
-//!
-//! Меряем задержку (время до ответа), а не пропускную способность в мегабитах.
+//! Задержка настоящего HTTP-запроса через каждый профиль. Проверочные ядра
+//! слушают только случайные порты loopback, отдельно от рабочего подключения.
 
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::engine::{self, ConfigFile, EngineKind, Engines, RunningEngine};
 use crate::profile::Profile;
-use crate::{singbox, xray};
+use crate::{singbox, t, xray};
 
-/// Маленький ответ без тела у двух разных компаний: если одна недоступна, спросим другую.
 const TARGETS: &[&str] = &["https://www.google.com/generate_204", "https://cp.cloudflare.com/generate_204"];
-const TIMEOUT: Duration = Duration::from_secs(5);
-/// Сколько замеров идёт одновременно. Каждый — один маленький запрос, поэтому
-/// проверяем все серверы источника разом: время проверки ≈ время самого медленного.
-const PARALLEL: usize = 64;
+const ATTEMPT: Duration = Duration::from_secs(4);
+const BUDGET: Duration = Duration::from_secs(7);
+// Окно проверяет до двух источников одновременно. Итого до 64 запросов, как в 1.2.1.
+const WORKERS: usize = 32;
 
 #[derive(Debug, Clone)]
 pub struct ProbeResult {
     pub key: String,
-    /// Лучшая из двух попыток. `None` — сервер не ответил.
     pub latency: Option<Duration>,
     pub error: Option<String>,
 }
 
-/// Проверить серверы: `items` — пары (ключ для окна, профиль).
-pub fn probe_all(items: Vec<(String, Profile)>, engines: &Engines, runtime_dir: &Path) -> Vec<ProbeResult> {
-    let mut results = Vec::with_capacity(items.len());
-    for kind in [EngineKind::SingBox, EngineKind::Xray] {
-        let group: Vec<&(String, Profile)> = items.iter().filter(|(_, p)| p.engine() == kind).collect();
-        if !group.is_empty() {
-            results.extend(probe_group(kind, &group, engines, runtime_dir));
-        }
-    }
-    results
+pub enum ProbeEvent<'a> {
+    Started(&'a str),
+    Finished(&'a ProbeResult),
 }
 
-use crate::t;
+pub fn probe_all(items: Vec<(String, Profile)>, engines: &Engines, runtime: &Path) -> Vec<ProbeResult> {
+    probe_all_with_progress(items, engines, runtime, |_| {})
+}
 
-fn probe_group(kind: EngineKind, group: &[&(String, Profile)], engines: &Engines, runtime_dir: &Path) -> Vec<ProbeResult> {
-    let fail_all = |reason: String| {
-        group.iter().map(|(key, _)| ProbeResult { key: key.clone(), latency: None, error: Some(reason.clone()) }).collect()
+pub fn probe_all_with_progress(
+    items: Vec<(String, Profile)>,
+    engines: &Engines,
+    runtime: &Path,
+    progress: impl Fn(ProbeEvent<'_>) + Sync,
+) -> Vec<ProbeResult> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let workspace = std::fs::create_dir_all(runtime)
+        .and_then(|()| tempfile::Builder::new().prefix("probe-").tempdir_in(runtime));
+    let workspace = match workspace {
+        Ok(dir) => dir,
+        Err(e) => return failed(items.iter(), t!("probe.config_write", why = e), &progress),
     };
-    let ports = match free_ports(group.len()) {
-        Ok(p) => p,
-        Err(e) => return fail_all(t!("probe.no_ports", why = e)),
+
+    let dir = workspace.path();
+    let progress = &progress;
+    thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for kind in [EngineKind::SingBox, EngineKind::Xray] {
+            let group: Vec<_> = items.iter().filter(|(_, profile)| profile.engine() == kind).collect();
+            if !group.is_empty() {
+                let workers = WORKERS - (items.len() - group.len()).min(WORKERS / 2);
+                handles.push(scope.spawn(move || probe_group(kind, &group, engines, dir, workers, progress)));
+            }
+        }
+        handles.into_iter().flat_map(|handle| handle.join().expect("probe worker")).collect()
+    })
+}
+
+fn failed<'a>(
+    group: impl Iterator<Item = &'a (String, Profile)>,
+    reason: String,
+    progress: &impl Fn(ProbeEvent<'_>),
+) -> Vec<ProbeResult> {
+    group.map(|(key, _)| {
+        let result = ProbeResult { key: key.clone(), latency: None, error: Some(reason.clone()) };
+        progress(ProbeEvent::Finished(&result));
+        result
+    }).collect()
+}
+
+fn probe_group(
+    kind: EngineKind,
+    group: &[&(String, Profile)],
+    engines: &Engines,
+    dir: &Path,
+    workers: usize,
+    progress: &(impl Fn(ProbeEvent<'_>) + Sync),
+) -> Vec<ProbeResult> {
+    let fail = |reason| failed(group.iter().copied(), reason, progress);
+    // Держим выделенные порты до запуска проверочного ядра: другая группа
+    // может в это же время готовить конфиг и запрашивать порты у Windows.
+    let bindings: std::io::Result<Vec<_>> = (0..group.len()).map(|_| {
+        let socket = TcpListener::bind(("127.0.0.1", 0))?;
+        let port = socket.local_addr()?.port();
+        Ok((socket, port))
+    }).collect();
+    let bindings = match bindings {
+        Ok(list) => list,
+        Err(e) => return fail(t!("probe.no_ports", why = e)),
     };
-    let pairs: Vec<(&Profile, u16)> = group.iter().map(|(_, p)| p).zip(ports.iter().copied()).collect();
+    let pairs: Vec<_> = group.iter().zip(&bindings).map(|((_, profile), (_, port))| (profile, *port)).collect();
     let config = match kind {
         EngineKind::SingBox => singbox::probe_config(&pairs),
         EngineKind::Xray => xray::probe_config(&pairs),
     };
-    // Своё имя у каждой проверки: две проверки подряд (или окно и командная строка)
-    // не подсунут ядру чужой конфиг с чужими портами.
-    let config_file = match ConfigFile::write(runtime_dir, &format!("probe-{}", kind.name()), &config) {
-        Ok(f) => f,
-        Err(e) => return fail_all(t!("probe.config_write", why = e)),
+    let file = match ConfigFile::write(dir, kind.name(), &config) {
+        Ok(file) => file,
+        Err(e) => return fail(t!("probe.config_write", why = e)),
     };
     let exe = engines.path(kind);
-    if let Err(e) = engine::check_config(kind, exe, config_file.path()) {
-        return fail_all(e.to_string());
+    if let Err(e) = engine::check_config(kind, exe, file.path()) {
+        return fail(e.to_string());
     }
-    let log = runtime_dir.join(format!("probe-{}.log", kind.name()));
-    // Ядро живёт до конца функции; при выходе останавливается само (drop).
-    let _engine = match RunningEngine::start(kind, exe, config_file.path(), &log, ports[0]) {
-        Ok(e) => e,
-        Err(e) => return fail_all(e.to_string()),
+    let ports: Vec<_> = bindings.into_iter().map(|(_, port)| port).collect();
+    let log = dir.join(format!("{}.log", kind.name()));
+    let _engine = match RunningEngine::start(kind, exe, file.path(), &log, ports[0]) {
+        Ok(engine) => engine,
+        Err(e) => return fail(e.to_string()),
     };
-    drop(config_file); // ядро уже прочитало конфиг
-    // Остальные входы открываются одновременно с первым, но дадим им мгновение.
-    std::thread::sleep(Duration::from_millis(150));
+    drop(file);
 
-    let jobs: Vec<(String, u16)> = group.iter().map(|(k, _)| k.clone()).zip(ports).collect();
-    let mut results = measure_all(&jobs);
-    // Второй круг только для не ответивших: когда стартуют десятки соединений разом,
-    // живой, но медленный на рукопожатии сервер может не успеть в первый раз.
-    let retry: Vec<(String, u16)> =
-        jobs.iter().filter(|(k, _)| results.iter().any(|r| &r.key == k && r.latency.is_none())).cloned().collect();
-    for again in measure_all(&retry) {
-        if again.latency.is_some()
-            && let Some(r) = results.iter_mut().find(|r| r.key == again.key)
-        {
-            *r = again;
-        }
-    }
-    results
-}
-
-/// Замерить все пары (ключ, порт) одновременно, не больше PARALLEL за раз.
-fn measure_all(jobs: &[(String, u16)]) -> Vec<ProbeResult> {
-    let mut results = Vec::with_capacity(jobs.len());
-    for chunk in jobs.chunks(PARALLEL) {
-        let (tx, rx) = mpsc::channel();
-        for (key, port) in chunk.iter().cloned() {
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(measure(key, port));
-            });
-        }
-        drop(tx);
-        results.extend(rx);
-    }
-    results
-}
-
-/// Две попытки через прокси сервера, берём лучшую: первая часто дольше из-за рукопожатия.
-fn measure(key: String, port: u16) -> ProbeResult {
-    let proxy = ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).expect("адрес прокси корректен");
-    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(TIMEOUT)).build().into();
-    let mut best: Option<Duration> = None;
-    let mut last_error = None;
-    for _ in 0..2 {
-        match once(&agent) {
-            Ok(t) => best = Some(best.map_or(t, |b| b.min(t))),
-            Err(e) => {
-                last_error = Some(e);
-                // Сервер не ответил вовсе — вторая попытка только потратит время.
-                if best.is_none() {
-                    break;
-                }
+    // Каждый освободившийся поток берёт следующий сервер, даже если первый ещё молчит.
+    let next = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.min(group.len())).map(|_| scope.spawn(|| {
+            let mut completed = Vec::new();
+            loop {
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some((key, _)) = group.get(index) else { break };
+                progress(ProbeEvent::Started(key));
+                let result = measure(key.clone(), ports[index]);
+                progress(ProbeEvent::Finished(&result));
+                completed.push(result);
             }
-        }
-    }
-    ProbeResult { key, latency: best, error: if best.is_some() { None } else { last_error } }
+            completed
+        })).collect();
+        handles.into_iter().flat_map(|handle| handle.join().expect("probe request")).collect()
+    })
 }
 
-fn once(agent: &ureq::Agent) -> Result<Duration, String> {
-    let mut last = String::new();
-    for url in TARGETS {
-        let started = Instant::now();
-        match agent.get(*url).call() {
-            Ok(_) => return Ok(started.elapsed()),
-            // Молчит — значит, дело в сервере, а не в проверочном сайте: второй сайт не спасёт.
-            Err(ureq::Error::Timeout(_)) => return Err(t!("probe.no_answer")),
-            Err(e) => last = short_reason(&e.to_string()),
+fn measure(key: String, port: u16) -> ProbeResult {
+    let proxy = ureq::Proxy::new(&format!("http://127.0.0.1:{port}")).expect("loopback proxy URL");
+    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(Some(proxy)).max_redirects(0).build().into();
+    let result = measure_targets(&agent, TARGETS, ATTEMPT, BUDGET);
+    match result {
+        Ok(elapsed) => ProbeResult { key, latency: Some(elapsed), error: None },
+        Err(error) => ProbeResult { key, latency: None, error: Some(error) },
+    }
+}
+
+fn measure_targets(agent: &ureq::Agent, targets: &[&str], attempt: Duration, budget: Duration) -> Result<Duration, String> {
+    let deadline = Instant::now() + budget;
+    let mut last = t!("probe.no_answer");
+    for url in targets {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { break; }
+        match sample(agent, url, remaining.min(attempt)) {
+            Ok(first) => {
+                // Как раньше, сохраняем лучший из холодного и повторного замеров.
+                // Медленный повтор уже не улучшит первый результат.
+                let warm = first.min(deadline.saturating_duration_since(Instant::now()));
+                return Ok(if warm.is_zero() { first } else { first.min(sample(agent, url, warm).unwrap_or(first)) });
+            }
+            Err(reason) => last = reason,
         }
     }
     Err(last)
 }
 
-/// Понятная причина вместо системного текста ошибки.
+fn sample(agent: &ureq::Agent, url: &str, timeout: Duration) -> Result<Duration, String> {
+    let started = Instant::now();
+    match agent.get(url).config().timeout_global(Some(timeout)).build().call() {
+        Ok(response) if response.status().as_u16() == 204 => Ok(started.elapsed()),
+        Ok(response) => Err(format!("HTTP {}", response.status().as_u16())),
+        Err(ureq::Error::Timeout(_)) => Err(t!("probe.no_answer")),
+        Err(e) => Err(short_reason(&e.to_string())),
+    }
+}
+
 fn short_reason(raw: &str) -> String {
     if raw.contains("10054") || raw.contains("10053") || raw.contains("разорвал") {
         t!("probe.reset")
@@ -157,8 +185,30 @@ fn short_reason(raw: &str) -> String {
     }
 }
 
-/// Свободные порты: просим систему выдать случайные и сразу их отпускаем.
-fn free_ports(n: usize) -> std::io::Result<Vec<u16>> {
-    let listeners = (0..n).map(|_| TcpListener::bind(("127.0.0.1", 0))).collect::<std::io::Result<Vec<_>>>()?;
-    listeners.iter().map(|l| l.local_addr().map(|a| a.port())).collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn unexpected_http_status_is_not_a_ping_and_timeout_uses_the_second_target() {
+        let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
+        let silent = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let responding = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let slow = format!("http://{}/", silent.local_addr().unwrap());
+        let fast = format!("http://{}/", responding.local_addr().unwrap());
+        let budget = Duration::from_secs(2);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for status in ["200 OK", "204 No Content"] {
+                    let (mut stream, _) = responding.accept().unwrap();
+                    let mut request = [0; 2048];
+                    stream.read(&mut request).unwrap();
+                    write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                }
+            });
+            assert_eq!(sample(&agent, &fast, budget).unwrap_err(), "HTTP 200");
+            assert!(measure_targets(&agent, &[&slow, &fast], Duration::from_millis(250), budget).is_ok());
+        });
+    }
 }

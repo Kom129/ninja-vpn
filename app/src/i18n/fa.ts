@@ -135,6 +135,13 @@ export const fa: Dict = {
 
   'panel.title': 'پروفایل‌ها',
   'panel.probeAll': 'آزمایش سرعت همهٔ سرورها',
+  'panel.probeCount': '{done} از {total} بررسی شد',
+  'panel.probeDone': 'پایان · {ok} از {total} پاسخ دادند',
+  'panel.probeNow': 'در حال بررسی {name}',
+  'panel.probeMore': 'و {n} مورد دیگر',
+  'panel.probePreparing': 'در حال آماده‌سازی…',
+  'panel.probeActive': 'در حال بررسی…',
+  'panel.probeQueued': 'در صف',
   'panel.expandAllAria': 'باز کردن همهٔ منبع‌ها',
   'panel.collapseAllAria': 'بستن همهٔ منبع‌ها',
   'panel.expandAll': 'باز کردن همه',

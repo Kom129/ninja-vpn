@@ -151,6 +151,13 @@ export const ru = {
   // Панель «Профили»
   'panel.title': 'Профили',
   'panel.probeAll': 'Проверить скорость всех серверов',
+  'panel.probeCount': 'Проверено {done} из {total}',
+  'panel.probeDone': 'Готово · ответили {ok} из {total}',
+  'panel.probeNow': 'Сейчас проверяется {name}',
+  'panel.probeMore': 'ещё {n}',
+  'panel.probePreparing': 'Запускаю проверку…',
+  'panel.probeActive': 'Проверяю…',
+  'panel.probeQueued': 'В очереди',
   'panel.expandAllAria': 'Развернуть все источники',
   'panel.collapseAllAria': 'Свернуть все источники',
   'panel.expandAll': 'Развернуть все',

@@ -1,0 +1,63 @@
+name: Build and verify live ping for Windows
+on:
+  push:
+    branches: [fix/live-ping-20261127]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch and verify both pinned engines
+        shell: pwsh
+        run: ./scripts/fetch-engines.ps1
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+      - name: Compare identical loopback probes with version 1.2.1
+        shell: pwsh
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'ninja-baseline'
+          git worktree add --detach $baseline v1.2.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item -LiteralPath motor/tests/probe_timing.rs -Destination (Join-Path $baseline 'motor/tests/probe_timing.rs')
+          $env:NINJA_TEST_ENGINE_ROOT = $env:GITHUB_WORKSPACE
+          $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
+          $times = foreach ($source in @($baseline, $env:GITHUB_WORKSPACE)) {
+            $lines = cargo test --locked --manifest-path (Join-Path $source 'motor/Cargo.toml') --test probe_timing -- --nocapture
+            if ($LASTEXITCODE) { $lines | Out-Host; exit $LASTEXITCODE }
+            $elapsed = [regex]::Match(($lines -join [Environment]::NewLine), 'PROBE_ELAPSED_MS=(\d+)')
+            if (!$elapsed.Success) { throw 'Timing was missing' }
+            [int]$elapsed.Groups[1].Value
+          }
+          Write-Host "Baseline $($times[0]) ms. Live ping $($times[1]) ms."
+          "Two silent loopback profiles on this runner. Baseline $($times[0]) ms. Live ping $($times[1]) ms." >> $env:GITHUB_STEP_SUMMARY
+          if ($times[1] -ge $times[0]) { throw 'The two-engine run did not improve' }
+      - name: Test the native backend
+        run: cargo test --locked --workspace
+      - name: Build the Windows installer
+        working-directory: app
+        run: npm run tauri -- build --bundles nsis -- --locked
+      - name: Exercise live progress in the packaged WebView
+        run: node app/scripts/probe-ui-test.mjs
+      - name: Record installer checksum
+        shell: pwsh
+        run: |
+          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+          Write-Host "$hash  $($installer.Name)"
+          "$hash  $($installer.Name)" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ninja-vpn-live-ping-windows-x64
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error

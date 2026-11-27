@@ -8,7 +8,7 @@
 //! - `cache\<id>.bin` — последняя скачанная копия списка серверов, тоже зашифрована
 //!   (в ней идентификаторы пользователя). По ней окно работает и без доступа к сайту подписки.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -363,7 +363,7 @@ impl SourceStore {
 /// Имена-ключи: если два сервера одного источника называются одинаково, у второго будет « (2)».
 fn keyed(entries: Vec<Entry>) -> Vec<(String, Entry)> {
     let mut seen = HashMap::<String, usize>::new();
-    entries
+    let mut keyed: Vec<_> = entries
         .into_iter()
         .map(|entry| {
             let count = seen.entry(entry.label.clone()).or_default();
@@ -371,7 +371,23 @@ fn keyed(entries: Vec<Entry>) -> Vec<(String, Entry)> {
             let key = if *count == 1 { entry.label.clone() } else { format!("{} ({count})", entry.label) };
             (key, entry)
         })
-        .collect()
+        .collect();
+    // Не переименовываем уже однозначные ключи и первого владельца старого ключа.
+    // Коллизия возможна, когда «DE (2)» — настоящее имя ещё одного сервера.
+    let reserved: HashSet<_> = keyed.iter().map(|(key, _)| key.clone()).collect();
+    let mut used = HashSet::new();
+    for (key, _) in &mut keyed {
+        if !used.insert(key.clone()) {
+            for n in 2.. {
+                let candidate = format!("{key} ({n})");
+                if !reserved.contains(&candidate) && used.insert(candidate.clone()) {
+                    *key = candidate;
+                    break;
+                }
+            }
+        }
+    }
+    keyed
 }
 
 fn open_secret(record: &Record) -> Result<String, StoreError> {
@@ -435,6 +451,15 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_profile_names_have_distinct_probe_keys() {
+        let body = ["DE", "DE", "DE (2)", "DE (2) (2)"].map(|name|
+            format!("vless://{UUID}@localhost:443?security=tls#{}", name.replace(' ', "%20"))).join("\n");
+        let entries = crate::subscription::parse(&body).unwrap();
+        let keys: Vec<_> = keyed(entries).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["DE", "DE (2)", "DE (2) (3)", "DE (2) (2)"]);
+    }
 
     const UUID: &str = "11111111-2222-4333-8444-555555555555";
 

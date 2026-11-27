@@ -2094,7 +2094,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "ninja-motor"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "base64 0.23.1",
  "percent-encoding",
@@ -2102,6 +2102,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "ureq",
  "url",
@@ -2110,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "ninja-vpn"
-version = "1.2.1"
+version = "1.2.2"
 dependencies = [
  "ninja-motor",
  "serde",

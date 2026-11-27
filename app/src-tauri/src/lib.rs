@@ -310,9 +310,25 @@ struct ProbeView {
     error: Option<String>,
 }
 
-/// Проверить скорость всех подходящих серверов источника (одновременно, ~10 с).
+impl From<&ninja_motor::probe::ProbeResult> for ProbeView {
+    fn from(result: &ninja_motor::probe::ProbeResult) -> Self {
+        Self { key: result.key.clone(), ms: result.latency.map(|d| d.as_millis() as u64), error: result.error.clone() }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum ProbeUpdate {
+    Started { key: String },
+    Finished { result: ProbeView },
+}
+
 #[tauri::command]
-async fn probe_source(state: tauri::State<'_, AppState>, id: String) -> Result<Vec<ProbeView>, String> {
+async fn probe_source(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    on_progress: tauri::ipc::Channel<ProbeUpdate>,
+) -> Result<Vec<ProbeView>, String> {
     let (root, runtime) = (state.root.clone(), state.runtime.clone());
     tauri::async_runtime::spawn_blocking(move || {
         let store = SourceStore::open(SourceStore::default_dir());
@@ -323,11 +339,15 @@ async fn probe_source(state: tauri::State<'_, AppState>, id: String) -> Result<V
             .filter_map(|(k, e)| e.result.ok().map(|p| (k, p)))
             .collect();
         let engines = Engines::load(&root)?;
-        let results = ninja_motor::probe::probe_all(items, &engines, &runtime);
-        Ok(results
-            .into_iter()
-            .map(|r| ProbeView { key: r.key, ms: r.latency.map(|d| d.as_millis() as u64), error: r.error })
-            .collect())
+        use ninja_motor::probe::{ProbeEvent, probe_all_with_progress};
+        let results = probe_all_with_progress(items, &engines, &runtime, |event| {
+            let update = match event {
+                ProbeEvent::Started(key) => ProbeUpdate::Started { key: key.to_owned() },
+                ProbeEvent::Finished(result) => ProbeUpdate::Finished { result: result.into() },
+            };
+            let _ = on_progress.send(update);
+        });
+        Ok(results.iter().map(ProbeView::from).collect())
     })
     .await
     .map_err(|e| e.to_string())?
