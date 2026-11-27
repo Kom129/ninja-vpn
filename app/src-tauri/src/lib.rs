@@ -326,10 +326,12 @@ enum ProbeUpdate {
 #[tauri::command]
 async fn probe_source(
     state: tauri::State<'_, AppState>,
+    webview: tauri::Webview,
     id: String,
-    on_progress: tauri::ipc::Channel<ProbeUpdate>,
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Vec<ProbeView>, String> {
     let (root, runtime) = (state.root.clone(), state.runtime.clone());
+    let on_progress = on_progress.map(|id| id.channel_on::<_, ProbeUpdate>(webview));
     tauri::async_runtime::spawn_blocking(move || {
         let store = SourceStore::open(SourceStore::default_dir());
         let items: Vec<(String, Profile)> = store
@@ -341,11 +343,12 @@ async fn probe_source(
         let engines = Engines::load(&root)?;
         use ninja_motor::probe::{ProbeEvent, probe_all_with_progress};
         let results = probe_all_with_progress(items, &engines, &runtime, |event| {
+            let Some(channel) = &on_progress else { return };
             let update = match event {
                 ProbeEvent::Started(key) => ProbeUpdate::Started { key: key.to_owned() },
                 ProbeEvent::Finished(result) => ProbeUpdate::Finished { result: result.into() },
             };
-            let _ = on_progress.send(update);
+            let _ = channel.send(update);
         });
         Ok(results.iter().map(ProbeView::from).collect())
     })

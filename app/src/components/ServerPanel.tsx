@@ -166,7 +166,7 @@ function ProbeProgress({ run }: { run: ProbeRun }) {
   const total = run.names.size;
   const active = [...run.active];
   const current = active.length ? parseServerName(run.names.get(active[0])!).title : '';
-  const complete = !run.running && all.length === total && !run.errors.length;
+  const complete = !run.running && all.length === total && !run.errors.size;
   const label = complete
     ? t('panel.probeDone', { ok: all.filter((r) => r.ms !== null).length, total })
     : t('panel.probeCount', { done: all.length, total });
@@ -180,7 +180,9 @@ function ProbeProgress({ run }: { run: ProbeRun }) {
           {active.length > 1 && <span>{t('panel.probeMore', { n: active.length - 1 })}</span>}
         </div>
       </>}
-      {run.errors.map((message, index) => <div className="bad" key={index}>{message}</div>)}
+      {!!run.errors.size && <div className="probe-errors">
+        {[...run.errors].map(([id, message]) => <div className="bad" key={id}>{message}</div>)}
+      </div>}
     </div>
   );
 }
@@ -230,7 +232,7 @@ function SourceSection({
   const testingSource = !!probeRun?.running && probeRun.sources.has(source.id);
   const rowProbe = (key: string) => ({
     probe: (probeRun?.running && probeRun.results[key]) || probes[key],
-    phase: testingSource && probeRun.names.has(key) && !probeRun.results[key]
+    phase: testingSource && !probeRun.errors.has(source.id) && probeRun.names.has(key) && !probeRun.results[key]
       ? probeRun.active.has(key) ? 'active' as const : 'queued' as const
       : undefined,
   });

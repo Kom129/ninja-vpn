@@ -143,7 +143,7 @@ export interface Backend {
   renameSource(id: string, name: string): Promise<Source>;
   removeSource(id: string): Promise<void>;
   /** Проверить скорость всех серверов источника. */
-  probeSource(id: string, onProgress: (update: ProbeUpdate) => void): Promise<ProbeResult[]>;
+  probeSource(id: string, onProgress?: (update: ProbeUpdate) => void): Promise<ProbeResult[]>;
   browsers(): Promise<BrowserInfo[]>;
   status(): Promise<VpnState>;
   /** Включён другой VPN на весь компьютер — имя его сетевой карты (иначе null).
@@ -202,7 +202,7 @@ function tauriBackend(): Backend {
     refreshSource: (id) => invoke('refresh_source', { id }),
     renameSource: (id, name) => invoke('rename_source', { id, name }),
     removeSource: (id) => invoke('remove_source', { id }),
-    probeSource: (id, onProgress) => invoke('probe_source', { id, onProgress: new Channel<ProbeUpdate>(onProgress) }),
+    probeSource: (id, onProgress) => invoke('probe_source', { id, onProgress: onProgress ? new Channel<ProbeUpdate>(onProgress) : null }),
     browsers: () => invoke('browsers'),
     status: () => invoke('status'),
     otherVpn: () => invoke('other_vpn'),
@@ -321,10 +321,10 @@ function demoBackend(): Backend {
       sources = sources.filter((s) => s.id !== id);
     },
     probeSource: (id, onProgress) => Promise.all(find(id).servers.filter((s) => !s.problem).map(async (s, i) => {
-      onProgress({ type: 'started', key: s.key });
+      onProgress?.({ type: 'started', key: s.key });
       await new Promise((resolve) => setTimeout(resolve, 450 + 260 * i));
       const result = i % 4 === 3 ? { key: s.key, ms: null, error: 'Timeout' } : { key: s.key, ms: 90 + ((i * 137) % 900), error: null };
-      onProgress({ type: 'finished', result });
+      onProgress?.({ type: 'finished', result });
       return result;
     })),
     browsers: async () => [{ id: 'edge', name: 'Edge' }, { id: 'chrome', name: 'Chrome' }],

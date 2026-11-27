@@ -397,6 +397,7 @@ button:focus-visible, input:focus-visible + .radio { outline: 2px solid var(--aq
 .probe-current { display: flex; gap: 5px; color: var(--ink-soft); }
 .probe-current span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .probe-current span + span { flex: none; }
+.probe-errors { max-height: 5em; overflow-y: auto; }
 
 .icon-btn { display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 10px; background: none; color: var(--ink-soft); cursor: pointer; }
 .icon-btn:hover { background: rgb(var(--glass) / calc(0.55 * var(--glass-k))); }

@@ -3,7 +3,7 @@
 
 use std::net::TcpListener;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,8 +14,28 @@ use crate::{singbox, t, xray};
 const TARGETS: &[&str] = &["https://www.google.com/generate_204", "https://cp.cloudflare.com/generate_204"];
 const ATTEMPT: Duration = Duration::from_secs(4);
 const BUDGET: Duration = Duration::from_secs(7);
-// Окно проверяет до двух источников одновременно. Итого до 64 запросов, как в 1.2.1.
-const WORKERS: usize = 32;
+// Один общий лимит для всех источников и обоих ядер. Если проверяется один
+// большой список, он может занять все 64 места, как и в версии 1.2.1.
+static SLOTS: (Mutex<usize>, Condvar) = (Mutex::new(64), Condvar::new());
+
+struct ProbeSlot;
+
+impl ProbeSlot {
+    fn acquire() -> Self {
+        let (available, changed) = &SLOTS;
+        let mut free = changed.wait_while(available.lock().unwrap(), |n| *n == 0).unwrap();
+        *free -= 1;
+        Self
+    }
+}
+
+impl Drop for ProbeSlot {
+    fn drop(&mut self) {
+        let (available, changed) = &SLOTS;
+        *available.lock().unwrap() += 1;
+        changed.notify_one();
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ProbeResult {
@@ -56,8 +76,7 @@ pub fn probe_all_with_progress(
         for kind in [EngineKind::SingBox, EngineKind::Xray] {
             let group: Vec<_> = items.iter().filter(|(_, profile)| profile.engine() == kind).collect();
             if !group.is_empty() {
-                let workers = WORKERS - (items.len() - group.len()).min(WORKERS / 2);
-                handles.push(scope.spawn(move || probe_group(kind, &group, engines, dir, workers, progress)));
+                handles.push(scope.spawn(move || probe_group(kind, &group, engines, dir, progress)));
             }
         }
         handles.into_iter().flat_map(|handle| handle.join().expect("probe worker")).collect()
@@ -81,7 +100,6 @@ fn probe_group(
     group: &[&(String, Profile)],
     engines: &Engines,
     dir: &Path,
-    workers: usize,
     progress: &(impl Fn(ProbeEvent<'_>) + Sync),
 ) -> Vec<ProbeResult> {
     let fail = |reason| failed(group.iter().copied(), reason, progress);
@@ -117,22 +135,19 @@ fn probe_group(
     };
     drop(file);
 
-    // Каждый освободившийся поток берёт следующий сервер, даже если первый ещё молчит.
-    let next = AtomicUsize::new(0);
     thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers.min(group.len())).map(|_| scope.spawn(|| {
-            let mut completed = Vec::new();
-            loop {
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some((key, _)) = group.get(index) else { break };
+        let mut handles = Vec::with_capacity(group.len());
+        for ((key, _), port) in group.iter().copied().zip(ports) {
+            let slot = ProbeSlot::acquire();
+            handles.push(scope.spawn(move || {
+                let _slot = slot;
                 progress(ProbeEvent::Started(key));
-                let result = measure(key.clone(), ports[index]);
+                let result = measure(key.clone(), port);
                 progress(ProbeEvent::Finished(&result));
-                completed.push(result);
-            }
-            completed
-        })).collect();
-        handles.into_iter().flat_map(|handle| handle.join().expect("probe request")).collect()
+                result
+            }));
+        }
+        handles.into_iter().map(|handle| handle.join().expect("probe request")).collect()
     })
 }
 

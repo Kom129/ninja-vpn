@@ -7,7 +7,7 @@ export interface ProbeRun {
   sources: ReadonlySet<string>;
   active: ReadonlySet<string>;
   results: Record<string, ProbeResult>;
-  errors: string[];
+  errors: ReadonlyMap<string, string>;
 }
 
 export function useServerProbes(save: (results: Record<string, ProbeResult>) => void) {
@@ -24,13 +24,13 @@ export function useServerProbes(save: (results: Record<string, ProbeResult>) => 
     const sourceIds = new Set(targets.map((source) => source.id));
     const active = new Set<string>();
     const results: Record<string, ProbeResult> = {};
-    const errors: string[] = [];
+    const errors = new Map<string, string>();
 
     // Несколько десятков почти одновременных сообщений дают один кадр интерфейса.
     let frame = 0;
     function publish(running: boolean) {
       frame = 0;
-      setRun({ running, names, sources: sourceIds, active: new Set(active), results: { ...results }, errors: [...errors] });
+      setRun({ running, names, sources: sourceIds, active: new Set(active), results: { ...results }, errors: new Map(errors) });
     }
     function schedule() {
       if (!frame) frame = requestAnimationFrame(() => publish(true));
@@ -53,7 +53,7 @@ export function useServerProbes(save: (results: Record<string, ProbeResult>) => 
         const final = await backend.probeSource(source.id, progress);
         final.forEach(finish);
       } catch (error) {
-        errors.push(source.name + ' — ' + String(error));
+        errors.set(source.id, source.name + ' — ' + String(error));
       } finally {
         settled = true;
         for (const server of source.servers) active.delete(server.key);

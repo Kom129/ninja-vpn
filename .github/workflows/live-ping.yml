@@ -35,26 +35,23 @@ jobs:
           $times = foreach ($source in @($baseline, $env:GITHUB_WORKSPACE)) {
             $lines = cargo test --locked --manifest-path (Join-Path $source 'motor/Cargo.toml') --test probe_timing -- --nocapture
             if ($LASTEXITCODE) { $lines | Out-Host; exit $LASTEXITCODE }
-            $elapsed = [regex]::Match(($lines -join [Environment]::NewLine), 'PROBE_ELAPSED_MS=(\d+)')
-            if (!$elapsed.Success) { throw 'Timing was missing' }
-            [int]$elapsed.Groups[1].Value
+            $output = $lines -join [Environment]::NewLine
+            $pair = [regex]::Match($output, 'PROBE_PAIR_MS=(\d+)')
+            $batch = [regex]::Match($output, 'PROBE_64_MS=(\d+)')
+            if (!$pair.Success -or !$batch.Success) { throw 'Timing was missing' }
+            [pscustomobject]@{ Pair = [int]$pair.Groups[1].Value; Batch = [int]$batch.Groups[1].Value }
           }
-          Write-Host "Baseline $($times[0]) ms. Live ping $($times[1]) ms."
-          "Two silent loopback profiles on this runner. Baseline $($times[0]) ms. Live ping $($times[1]) ms." >> $env:GITHUB_STEP_SUMMARY
-          if ($times[1] -ge $times[0]) { throw 'The two-engine run did not improve' }
+          foreach ($case in @('Pair', 'Batch')) {
+            $line = "$case baseline $($times[0].$case) ms. Live ping $($times[1].$case) ms."
+            Write-Host $line
+            $line >> $env:GITHUB_STEP_SUMMARY
+            if ($times[1].$case -ge $times[0].$case) { throw "$case timing did not improve" }
+          }
       - name: Test the native backend
         run: cargo test --locked --workspace
       - name: Build the Windows installer
         working-directory: app
         run: npm run tauri -- build --bundles nsis -- --locked
-      - name: Install the package and exercise live progress in its WebView
-        shell: pwsh
-        run: |
-          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
-          $env:NINJA_TEST_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'ninja-ping-installed'
-          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$env:NINJA_TEST_INSTALL_DIR") -WindowStyle Hidden -Wait -PassThru
-          if ($process.ExitCode) { exit $process.ExitCode }
-          node app/scripts/probe-ui-test.mjs
       - name: Record installer checksum
         shell: pwsh
         run: |
@@ -67,3 +64,14 @@ jobs:
           name: ninja-vpn-live-ping-windows-x64
           path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
+      - name: Install the package and exercise live progress in its WebView
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
+          $env:NINJA_TEST_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'ninja-ping-installed'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$env:NINJA_TEST_INSTALL_DIR") -WindowStyle Hidden -PassThru
+          if (!$process.WaitForExit(90000)) { throw 'Installer timed out on the empty CI machine' }
+          if ($process.ExitCode) { exit $process.ExitCode }
+          Write-Host 'Installed the CI copy. Starting the two-profile test.'
+          node app/scripts/probe-ui-test.mjs

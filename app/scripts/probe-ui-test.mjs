@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
 if (!process.env.GITHUB_ACTIONS || process.platform !== 'win32') {
@@ -20,6 +21,7 @@ const uuid = randomUUID();
 const children = [];
 const sockets = new Set();
 let ws;
+let tunnel;
 let testThumbprint;
 let inspectView;
 
@@ -61,19 +63,22 @@ const silent = createServer((socket) => {
   socket.on('error', () => {});
   socket.on('close', () => sockets.delete(socket));
 });
+const echo = createServer((socket) => { socket.on('error', () => {}); socket.pipe(socket); });
 try {
   const silentPort = await listen(silent);
+  const echoPort = await listen(echo);
   const serverPort = await newPort();
   const cdpPort = await newPort();
   const cfg = path.join(scratch, 'loopback-vless.json');
   const cert = path.join(scratch, 'loopback.pem');
   const key = path.join(scratch, 'loopback.key');
-  // The client requires TLS. Only the fresh CI account trusts this one-run fixture.
+  // The one-use certificate lives on this disposable Windows VM.
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
     '-subj', '/CN=ninja-probe-fixture', '-addext', 'subjectAltName=DNS:localhost',
-    '-addext', 'extendedKeyUsage=serverAuth', '-keyout', key, '-out', cert], { stdio: 'pipe' });
-  execFileSync('certutil', ['-user', '-addstore', 'Root', cert], { stdio: 'pipe' });
+    '-addext', 'extendedKeyUsage=serverAuth', '-keyout', key, '-out', cert], { stdio: 'pipe', timeout: 15000 });
+  execFileSync('certutil', ['-f', '-addstore', 'Root', cert], { stdio: 'pipe', timeout: 15000 });
   testThumbprint = new X509Certificate(await readFile(cert)).fingerprint.replaceAll(':', '');
+  console.log('Trusted the local TLS fixture on the disposable runner.');
   await writeFile(cfg, JSON.stringify({
     log: { disabled: true },
     inbounds: [{ type: 'vless', listen: '127.0.0.1', listen_port: serverPort, users: [{ uuid }],
@@ -128,12 +133,36 @@ try {
   }
   await evaluate("localStorage.setItem('ninja.lang', JSON.stringify('ru')); setTimeout(() => location.reload(), 10); true");
   await until(() => evaluate("document.querySelectorAll('.source').length === 2"), 'fixture profiles missing');
+  await evaluate("window.__TAURI_INTERNALS__.invoke('list_sources').then(s => window.__TAURI_INTERNALS__.invoke('connect_vpn', {keys:[s.find(x=>x.name==='Fast').servers[0].key], autoRecover:false, except:null}))");
+  const session = await until(async () => {
+    const state = await evaluate("window.__TAURI_INTERNALS__.invoke('status')");
+    if (state.state === 'failed') throw new Error(state.message);
+    return state.state === 'connected' && state;
+  }, 'disposable proxy session did not connect', 45000);
+  // One TCP stream through the actual session. It cannot reconnect between assertions.
+  tunnel = connect(session.port, '127.0.0.1');
+  tunnel.setTimeout(30000, () => tunnel.destroy());
+  const lines = createInterface({ input: tunnel, crlfDelay: Infinity })[Symbol.asyncIterator]();
+  tunnel.write('CONNECT 127.0.0.1:' + echoPort + ' HTTP/1.1\r\nHost: 127.0.0.1:' + echoPort + '\r\n\r\n');
+  assert.match((await lines.next()).value ?? '', /^HTTP\/1\.[01] 200/);
+  for (;;) {
+    const header = await lines.next();
+    assert.equal(header.done, false, 'tunnel closed during CONNECT');
+    if (header.value === '') break;
+  }
+  async function heartbeat() {
+    const marker = randomUUID();
+    tunnel.write(marker + '\r\n');
+    assert.equal((await lines.next()).value, marker, 'existing VPN stream was interrupted');
+  }
+  await heartbeat();
   await evaluate("document.querySelector('.panel-head button[title]').click()");
   await until(() => evaluate("document.querySelector('.probe-progress progress') && !!document.querySelector('.probe-active')"), 'active row missing');
   const partial = await until(() => evaluate("document.querySelector('progress')?.value === 1 && document.querySelector('.latency.good,.latency.ok,.latency.slow')?.textContent"), 'first latency never appeared during the run');
   const current = await evaluate("document.querySelector('.probe-current').innerText");
   assert.match(current, /Silent/);
   console.log('First live latency:', partial, '| current:', current);
+  await heartbeat();
   await evaluate("document.querySelector('.panel-head button:last-child').click()");
   await evaluate("Array.from(document.querySelectorAll('nav button')).find(b=>b.textContent.includes('Профили')).click()");
   assert.equal(await evaluate("document.querySelector('.panel-head button[title]').disabled"), true);
@@ -143,15 +172,24 @@ try {
   await evaluate("Array.from(document.querySelectorAll('.source')).find(s=>s.querySelector('.source-name').textContent==='Fast').querySelector('.source-head button.icon-btn').click()");
   await evaluate("Array.from(document.querySelectorAll('[role=menuitem]')).find(b=>b.textContent.includes('роверить')).click()");
   await until(() => evaluate("document.querySelector('.probe-count')?.textContent === 'Готово · ответили 1 из 1'"), 'single-source repeat failed');
-  assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('status').then(s => s.state)"), 'disconnected');
-  console.log('Packaged UI passed: live status, partial latency, close/reopen, timeout, single-source repeat.');
+  const legacy = await evaluate("window.__TAURI_INTERNALS__.invoke('list_sources').then(s => window.__TAURI_INTERNALS__.invoke('probe_source', {id:s.find(x=>x.name==='Fast').id}))");
+  assert.equal(legacy.length, 1);
+  assert.ok(typeof legacy[0].ms === 'number');
+  await heartbeat();
+  const after = await evaluate("window.__TAURI_INTERNALS__.invoke('status')");
+  assert.equal(after.state, 'connected');
+  assert.equal(after.port, session.port);
+  assert.equal(after.key, session.key);
+  console.log('Installed UI passed: live status, partial latency, close/reopen, timeout, single-source repeat; the existing VPN stream carried all three heartbeats.');
 } catch (error) {
   if (inspectView) console.error('Fixture window:', await inspectView().catch(String));
   throw error;
 } finally {
+  tunnel?.destroy();
   ws?.close();
   for (const child of children.reverse()) if (child.exitCode === null) child.kill();
   for (const socket of sockets) socket.destroy();
   silent.close();
-  if (testThumbprint) execFileSync('certutil', ['-user', '-delstore', 'Root', testThumbprint], { stdio: 'pipe' });
+  echo.close();
+  if (testThumbprint) execFileSync('certutil', ['-delstore', 'Root', testThumbprint], { stdio: 'pipe', timeout: 15000 });
 }
