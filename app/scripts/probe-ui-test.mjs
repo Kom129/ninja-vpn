@@ -125,11 +125,12 @@ try {
   inspectView = () => evaluate("({ progress: document.querySelector('.probe-progress')?.innerText, rows: [...document.querySelectorAll('.latency')].map(e => [e.textContent, e.title]) })");
   await until(() => evaluate("!!document.querySelector('.panel') && !!window.__TAURI_INTERNALS__"), 'native profiles missing');
   const fixtures = [
-    ['Fast', 'vless://' + uuid + '@127.0.0.1:' + serverPort + '?type=tcp&security=tls&sni=localhost#Fast'],
-    ['Silent', 'vless://' + uuid + '@127.0.0.1:' + silentPort + '?type=xhttp&security=tls&sni=localhost#Silent'],
+    ['Fast', 'vless://' + uuid + '@ninja-probe.test:' + serverPort + '?type=tcp&security=tls&sni=localhost#Fast'],
+    ['Silent', 'vless://' + uuid + '@ninja-probe.test:' + silentPort + '?type=xhttp&security=tls&sni=localhost#Silent'],
   ];
   for (const [name, link] of fixtures) {
-    await evaluate("window.__TAURI_INTERNALS__.invoke('add_source'," + JSON.stringify({ name, link }) + ').then(() => true)');
+    const added = await evaluate("window.__TAURI_INTERNALS__.invoke('add_source'," + JSON.stringify({ name, link }) + ')');
+    assert.equal(added.servers[0]?.problem, null, name + ' must be eligible for the native probe');
   }
   await evaluate("localStorage.setItem('ninja.lang', JSON.stringify('ru')); setTimeout(() => location.reload(), 10); true");
   await until(() => evaluate("document.querySelectorAll('.source').length === 2"), 'fixture profiles missing');

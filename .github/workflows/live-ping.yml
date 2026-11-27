@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-2022
@@ -14,16 +15,44 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Locate the identical installer for test-only changes
+        id: previous
+        shell: pwsh
+        run: |
+          $parent = git rev-parse HEAD^
+          $changes = @(git diff --name-only $parent HEAD)
+          $testFiles = @('.github/workflows/live-ping.yml', 'app/scripts/probe-ui-test.mjs')
+          if ($changes | Where-Object { $_ -notin $testFiles }) { exit 0 }
+          $repo = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
+          $runs = (Invoke-RestMethod "$repo/actions/runs?head_sha=$parent&event=push").workflow_runs
+          foreach ($run in $runs) {
+            $artifacts = (Invoke-RestMethod "$repo/actions/runs/$($run.id)/artifacts").artifacts
+            if ($artifacts | Where-Object { $_.name -eq 'ninja-vpn-live-ping-windows-x64' -and !$_.expired }) {
+              "run=$($run.id)" >> $env:GITHUB_OUTPUT
+              Write-Host "Reusing installer from $($run.html_url) at $parent"
+              break
+            }
+          }
+      - if: steps.previous.outputs.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ninja-vpn-live-ping-windows-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.previous.outputs.run }}
+          path: target/release/bundle/nsis
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Fetch and verify both pinned engines
+        if: steps.previous.outputs.run == ''
         shell: pwsh
         run: ./scripts/fetch-engines.ps1
       - name: Install frontend dependencies
+        if: steps.previous.outputs.run == ''
         working-directory: app
         run: npm ci
       - name: Compare identical loopback probes with version 1.2.1
+        if: steps.previous.outputs.run == ''
         shell: pwsh
         run: |
           $baseline = Join-Path $env:RUNNER_TEMP 'ninja-baseline'
@@ -48,8 +77,10 @@ jobs:
             if ($times[1].$case -ge $times[0].$case) { throw "$case timing did not improve" }
           }
       - name: Test the native backend
+        if: steps.previous.outputs.run == ''
         run: cargo test --locked --workspace
       - name: Build the Windows installer
+        if: steps.previous.outputs.run == ''
         working-directory: app
         run: npm run tauri -- build --bundles nsis -- --locked
       - name: Record installer checksum
@@ -64,7 +95,7 @@ jobs:
           name: ninja-vpn-live-ping-windows-x64
           path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
-      - name: Install the package and exercise live progress in its WebView
+      - name: Install the package and stage the standalone copy
         shell: pwsh
         timeout-minutes: 5
         run: |
@@ -73,5 +104,20 @@ jobs:
           $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$env:NINJA_TEST_INSTALL_DIR") -WindowStyle Hidden -PassThru
           if (!$process.WaitForExit(90000)) { throw 'Installer timed out on the empty CI machine' }
           if ($process.ExitCode) { exit $process.ExitCode }
-          Write-Host 'Installed the CI copy. Starting the two-profile test.'
+          $portable = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'ninja-ping-portable')
+          Copy-Item -LiteralPath (Join-Path $env:NINJA_TEST_INSTALL_DIR 'ninja-vpn.exe') -Destination $portable
+          Copy-Item -LiteralPath (Join-Path $env:NINJA_TEST_INSTALL_DIR 'engines') -Recurse -Destination $portable
+          Copy-Item -LiteralPath LICENSE -Destination $portable
+          "NINJA_TEST_INSTALL_DIR=$($portable.FullName)" >> $env:GITHUB_ENV
+          (Get-FileHash -LiteralPath (Join-Path $portable.FullName 'ninja-vpn.exe')).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ninja-vpn-live-ping-portable-x64
+          path: ${{ runner.temp }}/ninja-ping-portable/
+          if-no-files-found: error
+      - name: Probe through the standalone client while its VPN carries data
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          Add-Content -LiteralPath "$env:SystemRoot/System32/drivers/etc/hosts" -Value "`n127.0.0.1 ninja-probe.test" -Encoding ascii
           node app/scripts/probe-ui-test.mjs
