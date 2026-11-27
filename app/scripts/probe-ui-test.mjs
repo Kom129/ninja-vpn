@@ -1,8 +1,8 @@
 // Exercises the packaged WebView and both probe engines on a disposable Windows runner.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID, X509Certificate } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -11,7 +11,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 if (!process.env.GITHUB_ACTIONS || process.platform !== 'win32') {
   throw new Error('This test starts a disposable native client on a Windows CI runner.');
 }
-const root = path.resolve(import.meta.dirname, '../..');
+const installDir = process.env.NINJA_TEST_INSTALL_DIR;
+assert.ok(installDir, 'installer test directory is required');
 const scratch = await mkdtemp(path.join(tmpdir(), 'ninja-probe-ui-'));
 const profileDir = path.join(scratch, 'appdata');
 await mkdir(profileDir);
@@ -19,6 +20,8 @@ const uuid = randomUUID();
 const children = [];
 const sockets = new Set();
 let ws;
+let testThumbprint;
+let inspectView;
 
 async function listen(server) {
   return new Promise((resolve, reject) => {
@@ -63,16 +66,25 @@ try {
   const serverPort = await newPort();
   const cdpPort = await newPort();
   const cfg = path.join(scratch, 'loopback-vless.json');
+  const cert = path.join(scratch, 'loopback.pem');
+  const key = path.join(scratch, 'loopback.key');
+  // The client requires TLS. Only the fresh CI account trusts this one-run fixture.
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=ninja-probe-fixture', '-addext', 'subjectAltName=DNS:localhost',
+    '-addext', 'extendedKeyUsage=serverAuth', '-keyout', key, '-out', cert], { stdio: 'pipe' });
+  execFileSync('certutil', ['-user', '-addstore', 'Root', cert], { stdio: 'pipe' });
+  testThumbprint = new X509Certificate(await readFile(cert)).fingerprint.replaceAll(':', '');
   await writeFile(cfg, JSON.stringify({
     log: { disabled: true },
-    inbounds: [{ type: 'vless', listen: '127.0.0.1', listen_port: serverPort, users: [{ uuid }] }],
+    inbounds: [{ type: 'vless', listen: '127.0.0.1', listen_port: serverPort, users: [{ uuid }],
+      tls: { enabled: true, certificate_path: cert, key_path: key } }],
     outbounds: [{ type: 'direct' }],
   }));
-  const serverExe = path.join(root, 'engines/bin/sing-box-1.14.2/sing-box-1.14.2-windows-amd64/sing-box.exe');
+  const serverExe = path.join(installDir, 'engines/bin/sing-box-1.14.2/sing-box-1.14.2-windows-amd64/sing-box.exe');
   start(serverExe, ['run', '-c', cfg]);
   await until(() => canConnect(serverPort), 'local VLESS fixture did not start');
 
-  start(path.join(root, 'target/release/ninja-vpn.exe'), [], {
+  start(path.join(installDir, 'ninja-vpn.exe'), [], {
     APPDATA: profileDir, LOCALAPPDATA: profileDir, WEBVIEW2_USER_DATA_FOLDER: path.join(scratch, 'webview'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + cdpPort,
   });
@@ -90,15 +102,25 @@ try {
   };
   async function evaluate(expression) {
     const id = ++next;
-    const answer = new Promise((resolve) => pending.set(id, resolve));
-    ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }));
-    const msg = await answer;
-    if (msg.error || msg.result.exceptionDetails) throw new Error(JSON.stringify(msg.error ?? msg.result.exceptionDetails));
-    return msg.result.result.value;
+    let timer;
+    try {
+      const answer = new Promise((resolve, reject) => {
+        pending.set(id, resolve);
+        timer = setTimeout(() => reject(new Error('WebView response timed out')), 8000);
+      });
+      ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }));
+      const msg = await answer;
+      if (msg.error || msg.result.exceptionDetails) throw new Error(JSON.stringify(msg.error ?? msg.result.exceptionDetails));
+      return msg.result.result.value;
+    } finally {
+      clearTimeout(timer);
+      pending.delete(id);
+    }
   }
+  inspectView = () => evaluate("({ progress: document.querySelector('.probe-progress')?.innerText, rows: [...document.querySelectorAll('.latency')].map(e => [e.textContent, e.title]) })");
   await until(() => evaluate("!!document.querySelector('.panel') && !!window.__TAURI_INTERNALS__"), 'native profiles missing');
   const fixtures = [
-    ['Fast', 'vless://' + uuid + '@127.0.0.1:' + serverPort + '?type=tcp&security=none#Fast'],
+    ['Fast', 'vless://' + uuid + '@127.0.0.1:' + serverPort + '?type=tcp&security=tls&sni=localhost#Fast'],
     ['Silent', 'vless://' + uuid + '@127.0.0.1:' + silentPort + '?type=xhttp&security=tls&sni=localhost#Silent'],
   ];
   for (const [name, link] of fixtures) {
@@ -123,9 +145,13 @@ try {
   await until(() => evaluate("document.querySelector('.probe-count')?.textContent === 'Готово · ответили 1 из 1'"), 'single-source repeat failed');
   assert.equal(await evaluate("window.__TAURI_INTERNALS__.invoke('status').then(s => s.state)"), 'disconnected');
   console.log('Packaged UI passed: live status, partial latency, close/reopen, timeout, single-source repeat.');
+} catch (error) {
+  if (inspectView) console.error('Fixture window:', await inspectView().catch(String));
+  throw error;
 } finally {
   ws?.close();
   for (const child of children.reverse()) if (child.exitCode === null) child.kill();
   for (const socket of sockets) socket.destroy();
   silent.close();
+  if (testThumbprint) execFileSync('certutil', ['-user', '-delstore', 'Root', testThumbprint], { stdio: 'pipe' });
 }

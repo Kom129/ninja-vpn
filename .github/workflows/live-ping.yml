@@ -47,8 +47,14 @@ jobs:
       - name: Build the Windows installer
         working-directory: app
         run: npm run tauri -- build --bundles nsis -- --locked
-      - name: Exercise live progress in the packaged WebView
-        run: node app/scripts/probe-ui-test.mjs
+      - name: Install the package and exercise live progress in its WebView
+        shell: pwsh
+        run: |
+          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
+          $env:NINJA_TEST_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'ninja-ping-installed'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$env:NINJA_TEST_INSTALL_DIR") -WindowStyle Hidden -Wait -PassThru
+          if ($process.ExitCode) { exit $process.ExitCode }
+          node app/scripts/probe-ui-test.mjs
       - name: Record installer checksum
         shell: pwsh
         run: |
