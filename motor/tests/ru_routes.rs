@@ -53,7 +53,7 @@ impl Drop for Egress {
 }
 
 fn socket(addr: SocketAddr) -> TcpStream {
-    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
+    let s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap_or_else(|err| panic!("TCP connect to {addr}: {err}"));
     s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
     s
 }
@@ -104,8 +104,12 @@ fn check_and_run(config: &mut Value, kind: EngineKind, port: u16, forward: &Egre
         };
     }
     let file = engine::ConfigFile::write(scratch.path(), "fixture", config).unwrap();
-    let _engine = engine::RunningEngine::start(kind, exe, file.path(), &scratch.path().join("engine.log"), port).unwrap();
-    test();
+    let log = scratch.path().join("engine.log");
+    let _engine = engine::RunningEngine::start(kind, exe, file.path(), &log, port).unwrap();
+    if let Err(reason) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test)) {
+        eprintln!("{}", std::fs::read_to_string(log).unwrap_or_default());
+        std::panic::resume_unwind(reason);
+    }
 }
 
 fn port() -> u16 {
@@ -161,6 +165,24 @@ fn windows_device_routes_real_app_connections() {
     assert_eq!(cfg["inbounds"][0]["address"].as_array().unwrap().len(), 2);
     cfg["inbounds"].as_array_mut().unwrap().push(json!({"type":"mixed","listen":"127.0.0.1","listen_port":port}));
     check_and_run(&mut cfg, EngineKind::SingBox, port, &vpn, &direct, || {
+        // A loopback listener is ready before Windows necessarily selects the new Wintun routes.
+        // Check the actual route table before opening any connection to the two fixture addresses.
+        let ready = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+                $end = (Get-Date).AddSeconds(30)
+                do {
+                    $ok = @(foreach ($ip in '77.88.8.8','192.0.2.24') {
+                        Find-NetRoute -RemoteIPAddress $ip -ErrorAction SilentlyContinue |
+                            Where-Object { $_.InterfaceAlias -eq 'ninja-vpn' -and $_.DestinationPrefix -eq "$ip/32" }
+                    })
+                    if ($ok.Count -eq 2) { exit 0 }
+                    Start-Sleep -Milliseconds 250
+                } while ((Get-Date) -lt $end)
+                Get-NetRoute -InterfaceAlias 'ninja-vpn' -ErrorAction SilentlyContinue | Out-String | Write-Host
+                exit 1
+            "#])
+            .status().unwrap();
+        assert!(ready.success(), "Windows did not select the two scoped Ninja routes");
         for (ip, host, expected) in [
             ("77.88.8.8", None, b'D'), ("192.0.2.24", None, b'V'),
             ("192.0.2.24", Some("app.vk.com"), b'D'), ("77.88.8.8", Some("shop.example.net"), b'V'),

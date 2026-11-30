@@ -5,6 +5,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-2022
@@ -13,6 +14,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Find the identical installer for test-only changes
+        id: reuse
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $parent = git rev-parse HEAD^
+          if (git diff --name-only $parent HEAD | Where-Object { $_ -notin '.github/workflows/ru-direct.yml','motor/tests/ru_routes.rs','app/scripts/probe-ui-test.mjs' }) { exit 0 }
+          $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs?head_sha=$parent" --jq '.workflow_runs[].id'
+          foreach ($run in $runs) {
+            $names = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$run/artifacts" --jq '.artifacts[] | select(.expired == false) | .name'
+            if ($names -contains 'ninja-vpn-ru-direct-setup-x64') {
+              "run=$run" >> $env:GITHUB_OUTPUT
+              break
+            }
+          }
+      - if: steps.reuse.outputs.run != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ninja-vpn-ru-direct-setup-x64
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.reuse.outputs.run }}
+          path: target/release/bundle/nsis
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -20,9 +45,11 @@ jobs:
         shell: pwsh
         run: ./scripts/fetch-engines.ps1
       - name: Install UI dependencies
+        if: steps.reuse.outputs.run == ''
         working-directory: app
         run: npm ci
       - name: Build Windows installer
+        if: steps.reuse.outputs.run == ''
         working-directory: app
         run: npm run tauri -- build --bundles nsis -- --locked
       - uses: actions/upload-artifact@v4
@@ -34,7 +61,13 @@ jobs:
         shell: pwsh
         env:
           NINJA_TEST_DEVICE_ROUTES: '1'
-        run: cargo test --release --locked --workspace
+        run: |
+          if ('${{ steps.reuse.outputs.run }}' -ne '') {
+            cargo test --locked -p ninja-motor --test ru_routes
+          } else {
+            cargo test --release --locked --workspace
+          }
+          exit $LASTEXITCODE
       - name: Install and verify the packaged app
         shell: pwsh
         timeout-minutes: 5
