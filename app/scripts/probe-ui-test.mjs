@@ -207,8 +207,9 @@ try {
     await until(() => evaluate("!!document.querySelector('.primary')"), 'connection view missing');
     await evaluate("document.querySelector('.primary').click()");
     await until(() => evaluate("document.querySelector('.app').dataset.state === 'disconnected'"), 'fixture did not disconnect');
+    const beforeReload = await evaluate("performance.timeOrigin");
     await evaluate("localStorage.setItem('ninja.server', " + JSON.stringify(JSON.stringify(session.key)) + "); setTimeout(()=>location.reload(),20); true");
-    await until(() => evaluate("document.querySelector('.primary')?.disabled === false"), 'reloaded app did not restore its profile');
+    await until(() => evaluate("performance.timeOrigin !== " + beforeReload + " && document.querySelector('.primary')?.disabled === false"), 'reloaded app did not restore its profile');
     await evaluate("document.querySelector('.primary').click()");
     const next = await until(async () => {
       const s = await evaluate("window.__TAURI_INTERNALS__.invoke('status')");

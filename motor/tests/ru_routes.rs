@@ -136,6 +136,7 @@ fn local_proxy_routes_in_both_engines() {
                     ("2a02:6b8::feed:0ff", None, true), ("1.0.0.1", None, false),
                     ("192.0.2.24", Some("www.vk.com"), true),
                     ("77.88.8.8", Some("foreign.example.net"), false),
+                    ("77.88.8.8", Some("77.88.8.8:80"), true),
                 ] {
                     let marker = if enabled && russian { b'D' } else { b'V' };
                     expect_marker(through_proxy(port, destination), host, marker, &format!("{transport}, {enabled}, {destination}"));
@@ -156,6 +157,8 @@ fn windows_device_routes_real_app_connections() {
         split: tun::Split::Except(vec![]), direct_ru: true, proxy_port: 2080, bypass: vec![], servers: vec![],
         only_routes: vec!["77.88.8.8/32".into(), "192.0.2.24/32".into()], verbose: true,
     });
+    assert_eq!(cfg["dns"]["strategy"], "prefer_ipv4");
+    assert_eq!(cfg["inbounds"][0]["address"].as_array().unwrap().len(), 2);
     cfg["inbounds"].as_array_mut().unwrap().push(json!({"type":"mixed","listen":"127.0.0.1","listen_port":port}));
     check_and_run(&mut cfg, EngineKind::SingBox, port, &vpn, &direct, || {
         for (ip, host, expected) in [

@@ -165,12 +165,12 @@ pub fn config(o: &TunOptions) -> Value {
         // В проверке журнал подробный (видно каждое соединение и куда оно пошло); в работе — только ошибки.
         "log": { "level": if o.verbose { "debug" } else if testing { "info" } else { "warn" }, "timestamp": true },
         "dns": {
-            // Имена сайтов спрашиваем через VPN (DNS по HTTPS у Cloudflare): провайдер их не видит.
+            // По умолчанию DNS идёт через VPN. Для известных российских доменов правило выше выбирает прямой DoH.
             // `dhcp` — DNS, который выдал роутер (провайдер): только для того, что не узнали заранее.
             "servers": dns_servers,
             "rules": dns_rules,
             "final": "remote",
-            "strategy": "ipv4_only"
+            "strategy": if o.direct_ru { "prefer_ipv4" } else { "ipv4_only" }
         },
         "inbounds": [tun],
         "outbounds": [
