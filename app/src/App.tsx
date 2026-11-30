@@ -95,6 +95,7 @@ export default function App() {
   const [view, setView] = useState<'connection' | 'rules'>('connection');
   const [reserve, setReserve] = useStored<ReservePolicy>('ninja.reserve', 'group');
   const [autoRecover, setAutoRecover] = useStored('ninja.autoRecover', true);
+  const [directRu, setDirectRu] = useStored('ninja.directRu', false);
   const [attempt, setAttempt] = useState<AttemptInfo | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
@@ -181,7 +182,9 @@ export default function App() {
   const server = picked?.server ?? null;
   const browser = browsers.find((b) => b.id === browserId) ?? browsers[0] ?? null;
   const except = mode === 'apps' && split === 'except';
-  const subtitle = except ? t('mode.apps.exceptSubtitle') : t(`mode.${mode}.subtitle`);
+  const regionEnabled = vpn.state === 'connected' ? vpn.directRu : directRu;
+  const subtitle = mode === 'device' && regionEnabled ? t('rules.directRu')
+    : except ? t('mode.apps.exceptSubtitle') : t(`mode.${mode}.subtitle`);
   const busy = vpn.state === 'preparing' || vpn.state === 'connecting' || vpn.state === 'verifying' || vpn.state === 'reconnecting';
   const connected = vpn.state === 'connected' ? vpn : null;
   // Какой сервер показывать справа: после подключения — тот, что на самом деле сработал (мог быть резерв).
@@ -323,7 +326,7 @@ export default function App() {
         wantBrowser.current = true;
         wantApps.current = true;
         setAppsNote(null);
-        await backend.connect(connectPlan(server.key, sources ?? [], probes, reserve), autoRecover, mode === 'device' ? [] : except ? apps.map((a) => a.id) : null);
+        await backend.connect(connectPlan(server.key, sources ?? [], probes, reserve), autoRecover, mode === 'device' ? [] : except ? apps.map((a) => a.id) : null, directRu);
       }
     } catch (e) {
       setActionError(String(e));
@@ -595,6 +598,15 @@ export default function App() {
           </section>
         ) : (
           <section className="content rules">
+            <div className="card region-rule">
+              <label className="region-label">
+                <span id="region-title">{t('rules.directRu')}</span>
+                <input type="checkbox" role="switch" aria-labelledby="region-title" aria-describedby="region-hint"
+                  checked={directRu} onChange={(e) => setDirectRu(e.target.checked)} />
+              </label>
+              <p id="region-hint" className="muted">{t('rules.directRuHint')}</p>
+              {locked && (!connected || connected.directRu !== directRu) && <p className="small" role="status">{t('rules.nextTime')}</p>}
+            </div>
             <div className="card">
               <h2>{t('rules.reserve')}</h2>
               <p className="muted">{t('rules.reserveHint')}</p>

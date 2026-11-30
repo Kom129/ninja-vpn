@@ -500,7 +500,7 @@ fn connect_command(ctx: &Ctx, query: Option<&str>, open_browser: bool) -> CliRes
     print_warnings(&profile);
 
     let home = verify::direct();
-    let options = ConnectOptions { engines: ctx.engines()?, runtime_dir: ctx.runtime.clone(), listen_port: free_port() };
+    let options = ConnectOptions { engines: ctx.engines()?, runtime_dir: ctx.runtime.clone(), listen_port: free_port(), direct_ru: false };
     let mut session = connect(&profile, &options, print_state).map_err(|e| e.to_string())?;
 
     let report = &session.report;
@@ -617,7 +617,7 @@ fn tun_test(ctx: &Ctx, query: Option<&str>) -> CliResult {
     let (title, _, profile) = choose(&ctx.catalog()?, query)?;
     let engines = ctx.engines()?;
     println!("Сервер {title}");
-    let options = ConnectOptions { engines: engines.clone(), runtime_dir: ctx.runtime.clone(), listen_port: free_port() };
+    let options = ConnectOptions { engines: engines.clone(), runtime_dir: ctx.runtime.clone(), listen_port: free_port(), direct_ru: false };
     let session = connect(&profile, &options, print_state).map_err(|e| e.to_string())?;
     let vpn_ip = session.report.exit.as_ref().map(|e| e.ip.clone()).ok_or("сервер не сообщил адрес выхода")?;
 
@@ -637,6 +637,7 @@ fn tun_test(ctx: &Ctx, query: Option<&str>) -> CliResult {
     println!("Без TUN curl выходит с адреса {} (напрямую)", mask_ip(&before));
 
     let opts = TunOptions {
+        direct_ru: false,
         split: Split::Except(vec![direct.clone()]),
         proxy_port: session.listen_port,
         bypass: vec![engines.path(EngineKind::SingBox).to_path_buf(), engines.path(EngineKind::Xray).to_path_buf()],

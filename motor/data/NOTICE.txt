@@ -1,0 +1,29 @@
+Russian service domains: https://github.com/v2fly/domain-list-community
+Snapshot cca061b259b3da310271813086ec11da7b38ef0d, category-ru. Includes were expanded and redundant subdomains removed.
+
+MIT License
+
+Copyright (c) 2018-2019 V2Ray
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Russian IPv4 and IPv6 ranges: https://github.com/sapics/ip-location-db
+Source: server-country-cidr.csv (RU rows), snapshot retrieved 2026-11-30.
+SHA-256 of source CSV: 818ee9d142ffb1caf41e2a1379af3c6d45f264544644276338bb414263870c1d
+Public Domain Dedication and License 1.0: https://opendatacommons.org/licenses/pddl/1-0/

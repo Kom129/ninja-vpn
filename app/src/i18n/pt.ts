@@ -196,6 +196,8 @@ export const pt: Dict = {
   'add.checking': 'Verificando…',
   'add.submit': 'Adicionar',
 
+  'rules.directRu': 'Serviços russos sem VPN',
+  'rules.directRuHint': 'Yandex, VK, sites .ru e .рф e outros destinos russos conhecidos usam a conexão direta. Escolha o modo Dispositivo para aplicar a regra a todos os aplicativos.',
   'rules.reserve': 'Reserva',
   'rules.reserveHint': 'Se o servidor escolhido não passar na verificação, para onde ele pode mudar (até três tentativas, os mais rápidos primeiro):',
   'reserve.off': 'Desligada',

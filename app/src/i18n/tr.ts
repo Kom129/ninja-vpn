@@ -196,6 +196,8 @@ export const tr: Dict = {
   'add.checking': 'Denetleniyor…',
   'add.submit': 'Ekle',
 
+  'rules.directRu': 'Rusya’daki hizmetler için VPN kullanma',
+  'rules.directRuHint': 'Yandex, VK, .ru ve .рф siteleri ve bilinen diğer Rus adresleri doğrudan bağlanır. Tüm uygulamalar için Cihaz modunu seç.',
   'rules.reserve': 'Yedek',
   'rules.reserveHint': 'Seçilen sunucu denetimi geçemezse nereye geçilebilir (en fazla üç deneme, en hızlılar önce):',
   'reserve.off': 'Kapalı',

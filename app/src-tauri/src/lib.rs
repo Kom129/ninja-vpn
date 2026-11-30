@@ -66,6 +66,7 @@ struct Conn {
     auto_recover: bool,
     /// Режим «все программы через VPN, кроме этих»: exe исключений. `None` — обычный режим.
     except: Option<Vec<PathBuf>>,
+    direct_ru: bool,
     /// Работающий TUN этого режима. Живёт и через переподключения ядра (порт тот же),
     /// чтобы Windows не спрашивала разрешение администратора на каждый обрыв.
     tun: Option<Tun>,
@@ -112,6 +113,7 @@ enum StateEvent {
         first_ms: u64,
         bulk_ms: u64,
         port: u16,
+        direct_ru: bool,
     },
     Failed {
         message: String,
@@ -420,6 +422,7 @@ fn connect_vpn(
     keys: Vec<String>,
     auto_recover: bool,
     except: Option<Vec<String>>,
+    direct_ru: Option<bool>,
 ) -> Result<(), String> {
     if keys.is_empty() {
         return Err(t!("store.no_server_selected"));
@@ -447,6 +450,7 @@ fn connect_vpn(
         conn.selected = keys[0].clone();
         conn.auto_recover = auto_recover;
         conn.except = except;
+        conn.direct_ru = direct_ru.unwrap_or(false);
         conn.start_attempt()
     };
     spawn_chain(app, attempt, keys, None, None);
@@ -515,6 +519,10 @@ fn connect_chain(app: &AppHandle, attempt: u64, keys: &[String], port: Option<u1
         Ok(e) => e,
         Err(e) => return give_up(app, attempt, e),
     };
+    let (direct_ru, device_routing) = {
+        let conn = lock(&state);
+        (conn.direct_ru, conn.except.is_some())
+    };
     let listen_port = port.unwrap_or_else(free_port);
     let total = keys.len().min(MAX_ATTEMPTS);
     let mut failures: Vec<(String, String)> = Vec::new();
@@ -542,7 +550,7 @@ fn connect_chain(app: &AppHandle, attempt: u64, keys: &[String], port: Option<u1
         if lock(&state).is_current(attempt) {
             let _ = app.emit("vpn-attempt", info);
         }
-        let options = ConnectOptions { engines: engines.clone(), runtime_dir: state.runtime.clone(), listen_port };
+        let options = ConnectOptions { engines: engines.clone(), runtime_dir: state.runtime.clone(), listen_port, direct_ru: direct_ru && !device_routing };
         // Итоговую ошибку сообщим сами — после всех попыток.
         let result = connect(&profile, &options, |s| match (s, recovering) {
             (State::Failed(_), _) => {}
@@ -576,7 +584,7 @@ fn connect_chain(app: &AppHandle, attempt: u64, keys: &[String], port: Option<u1
                 w.hwnd().ok()
             });
             let owner = owner.map_or(0, |h| h.0 as isize);
-            let started = start_tun(&state, &engines, session.listen_port, except, owner);
+            let started = start_tun(&state, &engines, session.listen_port, except, direct_ru, owner);
             let _ = app.emit("vpn-elevation", false);
             match started {
                 Ok(tun) => {
@@ -610,6 +618,7 @@ fn connect_chain(app: &AppHandle, attempt: u64, keys: &[String], port: Option<u1
             first_ms: report.first_response.as_millis() as u64,
             bulk_ms: report.bulk_time.as_millis() as u64,
             port: session.listen_port,
+            direct_ru,
         };
         // Для переподключения первым пробуем сервер, который сейчас сработал.
         let mut plan = vec![key.clone()];
@@ -649,7 +658,7 @@ fn give_up(app: &AppHandle, attempt: u64, message: String) {
 
 /// Запустить TUN режима «все через VPN, кроме этих» поверх работающего ядра на `port`.
 /// Windows спросит разрешение администратора; пока человек думает, ждём до двух минут.
-fn start_tun(state: &AppState, engines: &Engines, port: u16, except: Vec<PathBuf>, owner: isize) -> Result<Tun, String> {
+fn start_tun(state: &AppState, engines: &Engines, port: u16, except: Vec<PathBuf>, direct_ru: bool, owner: isize) -> Result<Tun, String> {
     use ninja_motor::EngineKind;
     use ninja_motor::tun::{self, Split, TunOptions};
     // Имена всех серверов плана (выбранный и резервные): их адреса — напрямую у провайдера.
@@ -665,6 +674,7 @@ fn start_tun(state: &AppState, engines: &Engines, port: u16, except: Vec<PathBuf
     let options = TunOptions {
         servers: tun::resolve_servers(&server_names),
         split: Split::Except(except),
+        direct_ru,
         proxy_port: port,
         // Наши ядра — всегда напрямую: иначе их трафик к VPN-серверу вернулся бы в TUN по кругу.
         bypass: vec![engines.path(EngineKind::SingBox).to_path_buf(), engines.path(EngineKind::Xray).to_path_buf()],
@@ -948,6 +958,7 @@ pub fn run() {
                 selected: String::new(),
                 auto_recover: true,
                 except: None,
+                direct_ru: false,
                 tun: None,
             }),
             apps: Mutex::new(Apps::new(app_store.load())),

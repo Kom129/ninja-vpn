@@ -196,6 +196,8 @@ export const en: Dict = {
   'add.checking': 'Checking…',
   'add.submit': 'Add',
 
+  'rules.directRu': 'Russian services without VPN',
+  'rules.directRuHint': 'Yandex, VK, .ru and .рф sites, and other known Russian destinations connect directly. Choose Device mode to apply this to all apps.',
   'rules.reserve': 'Backup',
   'rules.reserveHint': 'If the selected server fails the check, where it may switch to (up to three attempts, fastest first):',
   'reserve.off': 'Off',

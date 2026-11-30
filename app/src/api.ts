@@ -24,6 +24,7 @@ export type VpnState =
       firstMs: number;
       bulkMs: number;
       port: number;
+      directRu: boolean;
     }
   | { state: 'failed'; message: string }
   | { state: 'reconnecting'; reason: string }
@@ -153,7 +154,7 @@ export interface Backend {
   setLanguage(lang: string): Promise<void>;
   /** `keys` — выбранный сервер и разрешённые резервные, по порядку.
    *  `except` — режим «все программы через VPN, кроме этих» (id программ); `null` — обычный. */
-  connect(keys: string[], autoRecover: boolean, except?: string[] | null): Promise<void>;
+  connect(keys: string[], autoRecover: boolean, except?: string[] | null, directRu?: boolean): Promise<void>;
   /** Переключиться на другой сервер, не отключаясь (тот же порт, TUN остаётся). */
   switchServer(keys: string[]): Promise<void>;
   disconnect(): Promise<void>;
@@ -207,7 +208,7 @@ function tauriBackend(): Backend {
     status: () => invoke('status'),
     otherVpn: () => invoke('other_vpn'),
     setLanguage: (lang) => invoke('set_language', { lang }),
-    connect: (keys, autoRecover, except) => invoke('connect_vpn', { keys, autoRecover, except: except ?? null }),
+    connect: (keys, autoRecover, except, directRu = false) => invoke('connect_vpn', { keys, autoRecover, except: except ?? null, directRu }),
     switchServer: (keys) => invoke('switch_server', { keys }),
     disconnect: () => invoke('disconnect_vpn'),
     openBrowser: (id) => invoke('open_browser', { id }),
@@ -261,6 +262,7 @@ function demoBackend(): Backend {
   const listeners = new Set<(s: VpnState) => void>();
   const attemptListeners = new Set<(a: AttemptInfo) => void>();
   let timers: number[] = [];
+  let sessionDirectRu = false;
   let pairTimer = 0;
   const pairListeners = new Set<(s: Source) => void>();
   // Демо: обычный браузер уже открыт напрямую — видно предложение перезапуска.
@@ -333,7 +335,8 @@ function demoBackend(): Backend {
     otherVpn: async () => new URLSearchParams(location.search).get('other-vpn'),
     setLanguage: async () => {},
     // Демо: серверы «Белых списков» «не отвечают» — так видно и резерв, и ошибку.
-    connect: async (keys) => {
+    connect: async (keys, _autoRecover, _except, directRu = false) => {
+      sessionDirectRu = directRu;
       const name = (k: string) => k.split('/').slice(1).join('/');
       const steps: [number, () => void][] = [];
       let t = 0;
@@ -350,14 +353,14 @@ function demoBackend(): Backend {
       steps.push(
         ok < 0
           ? [t, () => send({ state: 'failed', message: 'Демо: ни один сервер не ответил — так выглядит ошибка.' })]
-          : [t + 400, () => send({ state: 'connected', key: keys[ok], server: name(keys[ok]), fallbackFrom: ok > 0 ? name(keys[0]) : null, exitCountry: 'NL', exitIp: '89.*.*.149', firstMs: 508, bulkMs: 450, port: 2080 })],
+          : [t + 400, () => send({ state: 'connected', key: keys[ok], server: name(keys[ok]), fallbackFrom: ok > 0 ? name(keys[0]) : null, exitCountry: 'NL', exitIp: '89.*.*.149', firstMs: 508, bulkMs: 450, port: 2080, directRu })],
       );
       timers = steps.map(([ms, f]) => window.setTimeout(f, ms));
     },
     // Демо: переключение на лету — то же подключение, без «Отключено» между ними.
     switchServer: async (keys) => {
       timers.forEach(clearTimeout);
-      await demo.connect(keys, true);
+      await demo.connect(keys, true, null, sessionDirectRu);
     },
     disconnect: async () => {
       timers.forEach(clearTimeout);

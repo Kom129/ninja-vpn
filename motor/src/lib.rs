@@ -12,6 +12,7 @@ pub mod engine;
 pub mod lnk;
 pub mod pair;
 pub mod probe;
+mod ru_routes;
 pub mod profile;
 pub mod protect;
 pub mod secret;

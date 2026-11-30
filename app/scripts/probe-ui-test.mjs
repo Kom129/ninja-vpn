@@ -1,9 +1,11 @@
 // Exercises the packaged WebView and both probe engines on a disposable Windows runner.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID, X509Certificate } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
+import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -64,7 +66,11 @@ const silent = createServer((socket) => {
   socket.on('close', () => sockets.delete(socket));
 });
 const echo = createServer((socket) => { socket.on('error', () => {}); socket.pipe(socket); });
+const directOrigin = httpServer((_req, res) => res.end('DIRECT'));
+const remoteOrigin = httpServer((_req, res) => res.end('VPN'));
 try {
+  const directOriginPort = await listen(directOrigin);
+  const remoteOriginPort = await listen(remoteOrigin);
   const silentPort = await listen(silent);
   const echoPort = await listen(echo);
   const serverPort = await newPort();
@@ -83,7 +89,9 @@ try {
     log: { disabled: true },
     inbounds: [{ type: 'vless', listen: '127.0.0.1', listen_port: serverPort, users: [{ uuid }],
       tls: { enabled: true, certificate_path: cert, key_path: key } }],
-    outbounds: [{ type: 'direct' }],
+    outbounds: [{ type: 'direct', tag: 'local' }],
+    route: { rules: [{ domain: ['ninja-ci-direct.ru', 'ninja-ci-foreign.test'], action: 'route', outbound: 'local',
+      override_address: '127.0.0.1', override_port: remoteOriginPort }] },
   }));
   const serverExe = path.join(installDir, 'engines/bin/sing-box-1.14.2/sing-box-1.14.2-windows-amd64/sing-box.exe');
   start(serverExe, ['run', '-c', cfg]);
@@ -181,6 +189,37 @@ try {
   assert.equal(after.state, 'connected');
   assert.equal(after.port, session.port);
   assert.equal(after.key, session.key);
+  if (process.env.NINJA_TEST_RU_DIRECT) {
+    async function route(port, host) {
+      const { stdout } = await promisify(execFile)('curl.exe', ['--silent', '--show-error', '--fail', '--max-time', '10', '--noproxy', 'nonexistent.invalid',
+        '--proxy', 'socks5h://127.0.0.1:' + port, 'http://' + host + ':' + directOriginPort], { encoding: 'utf8' });
+      return stdout;
+    }
+    assert.equal(await route(session.port, 'ninja-ci-direct.ru'), 'VPN');
+    await evaluate("document.querySelectorAll('.bottom-nav button')[2].click()");
+    assert.equal(await evaluate("document.querySelector('#region-title').innerText"), 'Российские сервисы без VPN');
+    assert.equal(await evaluate("document.querySelector('.region-label input').checked"), false);
+    await evaluate("document.querySelector('.region-label input').click()");
+    await until(() => evaluate("document.querySelector('.region-rule [role=status]') && JSON.parse(localStorage.getItem('ninja.directRu'))"), 'staged change missing');
+    assert.equal(await route(session.port, 'ninja-ci-direct.ru'), 'VPN');
+    await heartbeat();
+    await evaluate("document.querySelectorAll('.bottom-nav button')[0].click()");
+    await until(() => evaluate("!!document.querySelector('.primary')"), 'connection view missing');
+    await evaluate("document.querySelector('.primary').click()");
+    await until(() => evaluate("document.querySelector('.app').dataset.state === 'disconnected'"), 'fixture did not disconnect');
+    await evaluate("localStorage.setItem('ninja.server', " + JSON.stringify(JSON.stringify(session.key)) + "); setTimeout(()=>location.reload(),20); true");
+    await until(() => evaluate("document.querySelector('.primary')?.disabled === false"), 'reloaded app did not restore its profile');
+    await evaluate("document.querySelector('.primary').click()");
+    const next = await until(async () => {
+      const s = await evaluate("window.__TAURI_INTERNALS__.invoke('status')");
+      if (s.state === 'failed') throw Error(s.message);
+      return s.state === 'connected' && s;
+    }, 'could not reconnect through the packaged UI', 45000);
+    assert.equal(next.directRu, true);
+    assert.equal(await route(next.port, 'ninja-ci-direct.ru'), 'DIRECT');
+    assert.equal(await route(next.port, 'ninja-ci-foreign.test'), 'VPN');
+    console.log('Packaged app: switch persisted, existing stream stayed up, domestic origin reached directly and foreign origin via VLESS.');
+  }
   console.log('Installed UI passed: live status, partial latency, close/reopen, timeout, single-source repeat; the existing VPN stream carried all three heartbeats.');
 } catch (error) {
   if (inspectView) console.error('Fixture window:', await inspectView().catch(String));
@@ -192,5 +231,7 @@ try {
   for (const socket of sockets) socket.destroy();
   silent.close();
   echo.close();
+  directOrigin.close();
+  remoteOrigin.close();
   if (testThumbprint) execFileSync('certutil', ['-delstore', 'Root', testThumbprint], { stdio: 'pipe', timeout: 15000 });
 }

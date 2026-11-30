@@ -46,6 +46,7 @@ pub struct ConnectOptions {
     /// Папка для конфига и журнала ядра. В ней лежат секреты, в Git она не попадает.
     pub runtime_dir: PathBuf,
     pub listen_port: u16,
+    pub direct_ru: bool,
 }
 
 use crate::t;
@@ -79,15 +80,24 @@ pub fn connect(
     result
 }
 
+pub fn proxy_config(profile: &Profile, port: u16, direct_ru: bool) -> serde_json::Value {
+    let kind = profile.engine();
+    let mut config = match kind {
+        EngineKind::SingBox => singbox::local_proxy_config(profile, port),
+        EngineKind::Xray => xray::local_proxy_config(profile, port),
+    };
+    if direct_ru {
+        crate::ru_routes::enable_proxy(&mut config, kind);
+    }
+    config
+}
+
 fn run(profile: &Profile, options: &ConnectOptions, on_state: &mut impl FnMut(&State)) -> Result<Session, ConnectError> {
     on_state(&State::Preparing);
     fs::create_dir_all(&options.runtime_dir)?;
     let kind = profile.engine();
     let exe = options.engines.path(kind);
-    let config = match kind {
-        EngineKind::SingBox => singbox::local_proxy_config(profile, options.listen_port),
-        EngineKind::Xray => xray::local_proxy_config(profile, options.listen_port),
-    };
+    let config = proxy_config(profile, options.listen_port, options.direct_ru);
     let config_file = ConfigFile::write(&options.runtime_dir, kind.name(), &config)?;
     engine::check_config(kind, exe, config_file.path())?;
 

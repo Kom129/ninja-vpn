@@ -1,0 +1,58 @@
+name: Windows Russian service routing
+on:
+  push:
+    branches: [feature/ru-direct-20261130]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch pinned network engines
+        shell: pwsh
+        run: ./scripts/fetch-engines.ps1
+      - name: Install UI dependencies
+        working-directory: app
+        run: npm ci
+      - name: Build Windows installer
+        working-directory: app
+        run: npm run tauri -- build --bundles nsis -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ninja-vpn-ru-direct-setup-x64
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+      - name: Validate real engines and Windows device routing
+        shell: pwsh
+        env:
+          NINJA_TEST_DEVICE_ROUTES: '1'
+        run: cargo test --release --locked --workspace
+      - name: Install and verify the packaged app
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
+          $env:NINJA_TEST_INSTALL_DIR = Join-Path $env:RUNNER_TEMP 'ninja-installed'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$env:NINJA_TEST_INSTALL_DIR") -WindowStyle Hidden -PassThru
+          if (!$process.WaitForExit(90000) -or $process.ExitCode) { throw 'Installer failed' }
+          Add-Content -LiteralPath "$env:SystemRoot/System32/drivers/etc/hosts" -Value "`n127.0.0.1 ninja-probe.test ninja-ci-direct.ru ninja-ci-foreign.test" -Encoding ascii
+          $env:NINJA_TEST_RU_DIRECT = '1'
+          node app/scripts/probe-ui-test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $portable = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'ninja-portable')
+          Copy-Item -LiteralPath (Join-Path $env:NINJA_TEST_INSTALL_DIR 'ninja-vpn.exe') -Destination $portable
+          Copy-Item -LiteralPath (Join-Path $env:NINJA_TEST_INSTALL_DIR 'engines') -Recurse -Destination $portable
+          Copy-Item -LiteralPath LICENSE -Destination $portable
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ninja-vpn-ru-direct-portable-x64
+          path: ${{ runner.temp }}/ninja-portable/
+          if-no-files-found: error

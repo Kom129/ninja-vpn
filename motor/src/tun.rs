@@ -32,6 +32,7 @@ pub enum Split {
 #[derive(Debug, Clone)]
 pub struct TunOptions {
     pub split: Split,
+    pub direct_ru: bool,
     /// Порт нашего локального прокси (ядро с VPN-сервером).
     pub proxy_port: u16,
     /// Программы, которые всегда идут напрямую: наши ядра (иначе их трафик к VPN-серверу
@@ -106,6 +107,9 @@ pub fn config(o: &TunOptions) -> Value {
         "strict_route": !testing,
         "stack": "mixed"
     });
+    if o.direct_ru {
+        tun["address"] = json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"]);
+    }
     if testing {
         tun["route_address"] = json!(o.only_routes);
     }
@@ -122,6 +126,9 @@ pub fn config(o: &TunOptions) -> Value {
     ];
     if !o.bypass.is_empty() {
         rules.insert(2, json!({ "process_path": paths(&o.bypass), "outbound": "direct" }));
+    }
+    if o.direct_ru {
+        rules.extend(crate::ru_routes::sing_rules());
     }
     if !listed.is_empty() {
         rules.push(json!({ "process_path": paths(listed), "outbound": listed_to }));
@@ -146,6 +153,13 @@ pub fn config(o: &TunOptions) -> Value {
     }
     if !unknown.is_empty() {
         dns_rules.push(json!({ "domain": unknown, "server": "local" }));
+    }
+    if o.direct_ru {
+        // Resolve domestic names from this network for nearby CDN answers. All other DNS stays tunneled.
+        dns_servers.push(json!({ "type": "https", "tag": "direct-dns", "server": "1.1.1.1" }));
+        let mut domestic = crate::ru_routes::domain_match();
+        domestic["server"] = json!("direct-dns");
+        dns_rules.push(domestic);
     }
     json!({
         // В проверке журнал подробный (видно каждое соединение и куда оно пошло); в работе — только ошибки.
@@ -331,6 +345,7 @@ mod tests {
     fn opts(split: Split) -> TunOptions {
         TunOptions {
             split,
+            direct_ru: false,
             proxy_port: 2080,
             bypass: vec![PathBuf::from(r"C:\ninja\engines\xray.exe")],
             only_routes: vec![],

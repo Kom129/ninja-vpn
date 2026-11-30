@@ -196,6 +196,8 @@ export const zh: Dict = {
   'add.checking': '正在检查…',
   'add.submit': '添加',
 
+  'rules.directRu': '俄罗斯服务直连',
+  'rules.directRuHint': 'Yandex、VK、.ru 和 .рф 网站以及其他已知俄罗斯地址将直接连接。选择设备模式即可对所有应用生效。',
   'rules.reserve': '备用',
   'rules.reserveHint': '如果所选服务器未通过检查，可以切换到哪里（最多三次尝试，最快的优先）：',
   'reserve.off': '关闭',
